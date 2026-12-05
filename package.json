@@ -8,7 +8,8 @@
     "index.mjs",
     "lib",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "NOTICE.md"
   ],
   "keywords": [
     "magpie",
