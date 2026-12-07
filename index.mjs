@@ -26,8 +26,146 @@ import { checkin as runCheckin, readCheckin, CAMPAIGN_SCENE } from './lib/checki
 import { normalizeQuota } from './lib/quota.mjs'
 import { ProviderError } from './lib/errors.mjs'
 import { icon } from './lib/icon.mjs'
+import { AcpClient, cliAvailable } from './lib/acp.mjs'
+import { chatAcp, isAcpModel, acpModelId } from './lib/acp-chat.mjs'
 
 export const PROVIDER = 'doubao'
+
+// ---------------------------------------------------------------- ACP（本地 CLI）
+// 网页反代那条路的模型跑在服务端沙箱里，读不到本机文件（issue #21/#28/#29）。
+// 装上豆包 CLI 之后，可以另开一条走 ACP 的路：会话接受 cwd，工具在本机执行。
+// 两条路并存，靠模型 id 前缀区分，互不干扰。
+
+let acpClient = null
+let acpCatalog = { at: 0, models: [] }
+/**
+ * 专门用来读模型清单的会话。
+ *
+ * availableModels 只在 session/new（和 session/load）的返回里，没有别的接口
+ * 能拿到，所以列模型必须建会话。但每次缓存过期都新建一个、用完不删，会在
+ * 豆包那边堆一堆空会话。所以记住会话 id 和它属于哪个子进程：
+ *   - 同一个子进程内：会话还活着，模型列表不会变，直接用缓存，不再发请求
+ *   - 子进程重启过：用 session/load 把它捞回来（同进程内 load 会报
+ *     session_already_open，所以要先比 child）
+ */
+let acpProbeSessionId = null
+let acpProbeChild = null
+const ACP_CATALOG_TTL = 5 * 60 * 1000
+/** 列模型失败后的冷却。比成功时的 TTL 短得多，用户登录完能较快看到模型。 */
+const ACP_FAIL_TTL = 30 * 1000
+
+/**
+ * 超过这个体积就直接走网页那条路，不做 model 前缀判断。
+ *
+ * 理由：peek 需要 clone body 再 JSON.parse，带图片的请求几 MB，每个都复制一份
+ * 不划算。而 ACP 目前不支持图片输入，所以大请求一定属于网页那条路。
+ */
+const LARGE_BODY = 1 * 1024 * 1024
+
+/** 懒创建。CLI 没装就不该走到这里（模型列表里不会出现 ACP 模型）。 */
+function getAcpClient() {
+  if (!acpClient) {
+    acpClient = new AcpClient({
+      // 授权策略：批准。ACP 的工具读文件不需要授权，写文件和跑命令才会问。
+      // 想改成「先问用户」的话，这里换成 denyPermission() 并自己接管审批。
+      requestHandler: async (method) => {
+        if (method === 'session/request_permission') {
+          return { outcome: { outcome: 'selected', optionId: 'allow_once' } }
+        }
+        return undefined
+      },
+    })
+  }
+  return acpClient
+}
+
+/**
+ * 拿 ACP 的模型清单。
+ *
+ * 要起一次 CLI 并建一个会话才拿得到（availableModels 在 session/new 的返回里），
+ * 所以缓存 5 分钟。CLI 没装就直接返回空，整条路不出现。
+ */
+async function acpModels(force = false) {
+  if (!cliAvailable()) return []
+  // 成功时缓存 5 分钟；失败时只冷却 30 秒。
+  // 失败最常见的原因是「CLI 没登录」，这时候每次刷新模型都去起一次进程
+  // （实测 2.3 秒）太浪费；但也不能缓存太久，用户登录完该很快看到模型。
+  const ttl = acpCatalog.error ? ACP_FAIL_TTL : ACP_CATALOG_TTL
+  if (!force && acpCatalog.at && Date.now() - acpCatalog.at < ttl) {
+    return acpCatalog.models
+  }
+  try {
+    const client = getAcpClient()
+    await client.ensureStarted()
+    const readModels = (session) => session?.configOptions?.find((option) => option.id === 'model')?.availableModels
+      ?? session?.models?.availableModels
+      ?? []
+
+    // 同一个子进程里还留着探测会话：模型列表不会变，直接用缓存，一个请求都不用发。
+    if (acpProbeSessionId && acpProbeChild === client.child && acpCatalog.models.length) {
+      acpCatalog = { ...acpCatalog, at: Date.now() }
+      return acpCatalog.models
+    }
+
+    let models = []
+    // 子进程换过了（重启、空闲回收）：先试着把上次那个会话 load 回来，
+    // load 的返回里也有 configOptions，能拿到同样的模型清单，不必新建。
+    if (acpProbeSessionId) {
+      try {
+        const loaded = await client.loadSession(acpProbeSessionId, process.cwd())
+        models = readModels(loaded)
+        if (models.length) acpProbeChild = client.child
+      } catch {
+        acpProbeSessionId = null
+      }
+    }
+    if (!models.length) {
+      const session = await client.newSession(process.cwd())
+      acpProbeSessionId = session?.sessionId ?? null
+      acpProbeChild = client.child
+      models = readModels(session)
+    }
+    acpCatalog = { at: Date.now(), models }
+    return models
+  } catch (error) {
+    // 这里在模块顶层，拿不到插件内部的 log。错误留在缓存里，
+    // 由插件内部需要时读取；不打印是因为 ACP 未登录时每次列模型都会走到这。
+    acpCatalog = { at: Date.now(), models: acpCatalog.models, error: String(error?.message || error) }
+    return acpCatalog.models
+  }
+}
+
+/** ACP 模型转成 magpie 的 Model 形状（跟 magpieModels 保持一致的结构） */
+function acpMagpieModels(models) {
+  return Object.fromEntries(models.map((item) => {
+    const id = acpModelId(item.modelId)
+    return [id, {
+      id,
+      providerID: PROVIDER,
+      name: `${item.name || item.modelId} · ACP`,
+      api: { id, url: 'https://www.doubao.com/v1', npm: '@ai-sdk/openai-compatible' },
+      status: 'active',
+      headers: {},
+      options: {},
+      cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+      limit: { context: 256_000, output: 0 },
+      capabilities: {
+        temperature: false,
+        reasoning: false,
+        // ACP 的分析过程由 CLI 自己管，不走我们的推理档
+        attachment: false,
+        // 工具由豆包 CLI 在本机执行，外层 agent 不能给它选工具或传参，
+        // 所以这里如实声明 false —— 假装支持会让下游陷入死循环（见 lib/acp-chat.mjs 头注）。
+        toolcall: false,
+        input: { text: true, image: false, audio: false, video: false, pdf: false },
+        output: { text: true, image: false, audio: false, video: false, pdf: false },
+        interleaved: false,
+      },
+      release_date: '',
+      variants: {},
+    }]
+  }))
+}
 
 /** 校验一个凭据能不能用，顺便拿到 uid / 名字 / bot */
 async function verify(session) {
@@ -48,6 +186,28 @@ export default async function DoubaoPodPlugin(input = {}) {
 
   /** 账号 → 会话。按 uid 缓存，一个进程内复用 Cookie。 */
   const sessions = new Map()
+
+  /**
+   * ACP 会话 id 表：键是「工作目录|模型」，值 { acpSessionId }。
+   *
+   * ACP 的会话在 CLI 那边，进程重启后 still 能用 session/load 捞回来，
+   * 所以这里落盘更划算——但先只放内存，等确认了 cwd 的取值稳定性再说。
+   */
+  const acpSessionMap = new Map()
+  const acpSessions = {
+    async get(key) {
+      return acpSessionMap.get(key)
+    },
+    async put(key, value) {
+      acpSessionMap.set(key, value)
+      // 长跑时这个表会一直涨（每个「目录+模型」一条）。按插入顺序淘汰最旧的，
+      // 丢了也不影响正确性——下一轮查不到就新建一个会话，只是少复用一次。
+      if (acpSessionMap.size > 200) {
+        const oldest = acpSessionMap.keys().next().value
+        if (oldest !== undefined) acpSessionMap.delete(oldest)
+      }
+    },
+  }
 
   function bindingOf(auth) {
     if (auth?.type !== 'api' || typeof auth.key !== 'string') {
@@ -302,7 +462,29 @@ export default async function DoubaoPodPlugin(input = {}) {
           baseURL: 'https://www.doubao.com/v1',
           apiKey: 'doubao-work-local-session',
           async fetch(input_, init) {
-            return chat(sessionFor(await getAuth()), input_, init)
+            const request = new Request(input_, init)
+            // ACP 模型的请求走另一条路：不起网页会话，改用本地 CLI。
+            // 只看 model 前缀，别的字段都不影响分流。
+            //
+            // 但 peek 要克隆整个 body 再 JSON.parse 一遍，带图片的请求能有几 MB，
+            // 每个请求多复制一份不划算。ACP 不支持图片，所以体积大的请求一定
+            // 是走网页那条路的，直接放过去、不做 peek。
+            const length = Number(request.headers.get('content-length') ?? 0)
+            if (length > LARGE_BODY) {
+              return chat(sessionFor(await getAuth()), request, init)
+            }
+            let peeked
+            try { peeked = await request.clone().json() } catch { peeked = undefined }
+            if (isAcpModel(peeked?.model)) {
+              return chatAcp({
+                client: getAcpClient(),
+                sessions: acpSessions,
+                // 按「工作目录 + 模型」复用会话：同一个目录里连续对话能接着上文的
+                // 上下文（CLI 那边维护），换目录或换模型就另开一个，不会串。
+                keyOf: (cwd, model) => `${cwd}|${model}`,
+              }, request, init)
+            }
+            return chat(sessionFor(await getAuth()), request, init)
           },
         }
       },
@@ -370,14 +552,23 @@ export default async function DoubaoPodPlugin(input = {}) {
       id: PROVIDER,
       async models(provider, { auth } = {}) {
         if (!auth) return provider.models
+        let base = provider.models
         try {
           const catalog = await sessionFor(auth).models(undefined, true)
-          return magpieModels(catalog, PROVIDER)
+          base = magpieModels(catalog, PROVIDER)
         } catch (error) {
           log('warn', `获取豆包工作模型失败：${error?.message}`)
           if (error?.signIn) throw error
-          return provider.models
         }
+        // ACP 模型是本地 CLI 的能力，跟账号无关：CLI 没装或没登录就加不上，
+        // 但那不该影响网页那条路的模型列表。
+        try {
+          const acpList = await acpModels()
+          if (acpList.length) Object.assign(base, acpMagpieModels(acpList))
+        } catch (error) {
+          log('warn', `ACP 模型挂载失败：${error?.message}`)
+        }
+        return base
       },
     },
   }
