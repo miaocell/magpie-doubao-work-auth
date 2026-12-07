@@ -107,3 +107,57 @@ test('复用时分段文本仍带指令头', () => {
   // 工具约定必须在每次调用时都给，服务端不替我们记这些
   assert.match(text, /工具/, '复用模式也要带工具说明')
 })
+
+test('存会话的键 == 下一轮查询的键（跨阶段，这是复用能不能命中的关键）', () => {
+  // 这条是回归测试：之前的实现用 slice(0, -1) 算前缀，只在查询时对。
+  // 存的时候手里是「本轮消息 + 本轮回复」，切掉末尾 assistant 得到的前缀里
+  // 还含本轮的 user；而下一轮查询时前缀往前推了一格，算出来是另一个键，
+  // 于是永远不命中。上面那些测试都在同一阶段比较，测不出这个。
+  const sel = { key: 'k', modeId: 3, agentMode: 2 }
+
+  // 本轮：一条 user
+  const turn1 = [{ role: 'user', content: '问一' }]
+  // 本轮结束，手里是 user + assistant（这是「存」的时刻）
+  const turn1Done = [...turn1, { role: 'assistant', content: '答一' }]
+  // 下一轮：多了新的一条 user（这是「查」的时刻）
+  const turn2 = [...turn1Done, { role: 'user', content: '问二' }]
+
+  const storeKey = conversationKey(turn1Done, sel).key
+  const queryKey = conversationKey(turn2, sel).key
+  assert.equal(storeKey, queryKey, '存的键必须等于下一轮查询的键，否则永远不命中')
+
+  // 再来一轮，确认不是偶然对上
+  const turn2Done = [...turn2, { role: 'assistant', content: '答二' }]
+  const turn3 = [...turn2Done, { role: 'user', content: '问三' }]
+  assert.equal(
+    conversationKey(turn2Done, sel).key,
+    conversationKey(turn3, sel).key,
+    '第二轮同样要成立',
+  )
+
+  // 而且不同轮次的键必须不同，否则会把新会话错接到旧会话上
+  assert.notEqual(storeKey, conversationKey(turn2Done, sel).key, '不同轮次的键不能相同')
+})
+
+test('首轮（只有一条 user）算作冷启动，键为 empty', () => {
+  const sel = { key: 'k', modeId: 3, agentMode: 2 }
+  assert.equal(conversationKey([{ role: 'user', content: '第一个问题' }], sel).key, 'empty')
+})
+
+test('工具调用轮次不影响键对齐', () => {
+  // 一轮里有工具调用时，assistant 之后会跟 tool 消息。它们都算「本轮新增」，
+  // 不该进前缀——否则同一轮的不同阶段会算出不同的键。
+  const sel = { key: 'k', modeId: 3, agentMode: 2 }
+  const turn1 = [{ role: 'user', content: '查天气' }]
+  const withTool = [
+    ...turn1,
+    { role: 'assistant', content: '', tool_calls: [{ id: 'c1', function: { name: 'w', arguments: '{}' } }] },
+    { role: 'tool', content: '晴' },
+  ]
+  const turn2 = [...withTool, { role: 'user', content: '那明天呢' }]
+  assert.equal(
+    conversationKey(withTool, sel).key,
+    conversationKey(turn2, sel).key,
+    '工具轮次也要对齐',
+  )
+})
