@@ -30,18 +30,33 @@
 
 `0.6.0-rc.1` 加了第二条通路：模型 id 带 `acp-` 前缀的那些，走本机的豆包 CLI，**能读写你项目里的文件**——网页那条路的模型跑在服务端沙箱里，碰不到本地。
 
-需要装一次 CLI 并扫码登录：
+### 先装豆包 CLI
+
+这个是字节官方发布的命令行版（[npm 页面](https://www.npmjs.com/package/@bytedance/doubao-cli)），不是第三方的东西：
 
 ```sh
 npm i -g @bytedance/doubao-cli
-doubao login
+doubao login          # 出二维码，用豆包 App 扫一下
+doubao auth status    # 想确认的话，这条能看出登没登上
 ```
 
-没装的话插件什么都不变，`acp-` 模型压根不出现。装上之后列表里会多出十几个。
+装完 `doubao --version` 能出版本号就对了。安装包 200MB 出头，要下运行时，慢的时候多等一会儿。
+
+**它跟插件是两套登录，各管各的。** 插件的账号走网页 Cookie，CLI 的账号走它自己的扫码；两边可以不是同一个豆包账号。ACP 那条路消耗的是 **CLI 登录的那个账号**的额度。
+
+装的时候可能撞上这几件事：
+
+- **Windows 报「解压 ZIP 安装包需要 Windows 系统 tar.exe」**：官方安装脚本写死了要用 `C:\Windows\System32\tar.exe`，精简过的系统可能没这个文件（我自己的机器就没有）。这跟插件无关，是安装脚本的问题。两条退路：装一个 tar 进去，或者手动来——先 `npm view @bytedance/doubao-cli version` 拿到版本号，从 `https://lf-flow-web-cdn.doubao.com/obj/flow-doubao/doubao_cli/<版本>/doubao-cli-<版本>-win-x64-signed.zip` 下载，解压后把里面那层目录里的东西放进 `%LOCALAPPDATA%\doubao_cli\app\current\`。
+- **只有 Windows x64、Linux x64、Apple Silicon Mac 有构建包**。Intel Mac 和 Linux arm64 现在装不上。
+- 下载中途失败就重跑一次，它会接着下。
+
+### 然后回插件看
+
+没装 CLI 的话插件什么都不变，`acp-` 模型压根不出现。装好之后插件列表里会多出十几个 `acp-` 开头的。
 
 这条路我很希望能有人帮忙试，原因是它全靠我自己实测：单轮、多轮、流式、工具调用、跨进程续会话都是我一个人的环境跑出来的，还没遇到第二个人的用法。**你用出问题的概率比我自测发现问题的概率大得多。**
 
-已知的取舍写在 [预览版说明](releases/0.6.0-rc.1.md) 里，主要有两条：不支持 function calling（工具由 CLI 自己管，外层插不上手）、不支持图片输入。另外 CLI 目前只有 Windows、Linux 和 Apple Silicon Mac 的构建包，**Intel Mac 装不上**。
+已知的取舍写在 [预览版说明](releases/0.6.0-rc.1.md) 里，主要两条：不支持 function calling（工具由 CLI 自己决定和执行，外层 agent 插不上手）、不支持图片输入。
 
 用着有问题、或者觉得哪里别扭，[开个 issue](https://github.com/miaocell/magpie-doubao-work-auth/issues) 就行，把报错和场景贴上来。
 
