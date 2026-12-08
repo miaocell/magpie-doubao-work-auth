@@ -21,6 +21,17 @@
 | [@notbesttime](https://github.com/notbesttime) | 上下文实际可用量和识图能力的实测数据 | [#10](https://github.com/miaocell/magpie-doubao-work-auth/issues/10) |
 | [@hzw190](https://github.com/hzw190) | 指出 zcode 下看不到工作过程 | [#14](https://github.com/miaocell/magpie-doubao-work-auth/issues/14) |
 | [@Andrew0767](https://github.com/Andrew0767) | 客户端登录识别不到、签到失败的反馈 | [#12](https://github.com/miaocell/magpie-doubao-work-auth/issues/12) |
+| [@Leezaixian-Ctrl](https://github.com/Leezaixian-Ctrl) | 把「模型自认为在 `/home/user/Doubao/chats/<id>`」挖出来，还写清了后果：模型拿真实路径去跟自己记忆里的假路径比对，然后否掉真实结果。这个误判很难自己想到是路径注入导致的 | [#21](https://github.com/miaocell/magpie-doubao-work-auth/issues/21) |
+| [@xmb910715](https://github.com/xmb910715) | 沙箱现象的截图和复现条件 | [#28](https://github.com/miaocell/magpie-doubao-work-auth/issues/28) |
+| [@fu827707013](https://github.com/fu827707013) | 同上，并给出了具体会话 id | [#29](https://github.com/miaocell/magpie-doubao-work-auth/issues/29) |
+| [@sabercomo](https://github.com/sabercomo) | macOS 上「从客户端读取」必然失败，连 macOS 的 OSCrypt 细节都给出来了（钥匙串 Safe Storage、PBKDF2-SHA1 saltysalt 1003 次、AES-128-CBC IV 16 空格、明文前 32 字节是 host_key 的 SHA-256），还给了最小改动方案 | [#31](https://github.com/miaocell/magpie-doubao-work-auth/issues/31) |
+
+## 代码贡献（续）
+
+| 贡献者 | 内容 | 相关链接 |
+| --- | --- | --- |
+| [@bsbofmusic](https://github.com/bsbofmusic) | 把会话复用从没生效过的根因定位到「存的键和下一轮查的键差一层」，以及临时会话被提前删掉。这两处都在 0.5.7 修了 | [PR #30](https://github.com/miaocell/magpie-doubao-work-auth/pull/30) |
+| [@shaco-4](https://github.com/shaco-4) | 发现额度墙被当成正常回复，会话会反复卡在同一句话上。给出了保守匹配、转 429、`resets_at`、流式不拖首字这套完整思路，0.5.7 的 `lib/quota-wall.mjs` 是按这个思路实现的 | [PR #32](https://github.com/miaocell/magpie-doubao-work-auth/pull/32) |
 
 ## 其他反馈
 
@@ -37,6 +48,12 @@
 
 - [3294798852/magpie-doubao-work](https://github.com/3294798852/magpie-doubao-work)
 - [245678000000/magpie-doubaowork-auth](https://github.com/245678000000/magpie-doubaowork-auth)
+
+## 思路来源（没有复用代码）
+
+ACP 这条路是看到别人先做才知道可行的。`0.6.0-rc.1` 里 `acp-` 那套是独立实现的，只借了「豆包 CLI 有个 acp serve、会话能带 cwd、工具在本机跑」这个认知：
+
+- [Souitou-iop/magpie-plugin-doubao-cli-acp](https://github.com/Souitou-iop/magpie-plugin-doubao-cli-acp) —— 它的做法是让 agent 直接拿工具驱动 CLI；我们选的是把 CLI 接成 magpie 的一个 provider，两条路的取舍完全相反（它能跑长任务但没有 function calling 转换，我们保留 provider 形态但工具归 CLI 管）。
 
 ---
 
