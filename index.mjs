@@ -234,10 +234,14 @@ export default async function DoubaoPodPlugin(input = {}) {
           },
         },
 
-        // ② 从豆包工作客户端读 —— 装了客户端才有的选项
+        // ② 从豆包工作客户端读 —— 只在 Windows 上有，见下面的过滤
         {
           type: 'api',
           keyless: true,
+          // 这个入口依赖 lib/desktop.mjs 的 DPAPI 解密，而那是 Windows 专有的
+          // （lib/dpapi.mjs 在非 win32 直接抛）。macOS 的 Chromium 用钥匙串里的
+          // Safe Storage 密钥 + PBKDF2/AES-CBC，完全是另一套，还没实现。
+          desktop: true,
           label: '从豆包工作客户端读取（需已安装）',
           placeholder: '本机已登录的豆包工作账号',
           prompts: [{
@@ -281,9 +285,17 @@ export default async function DoubaoPodPlugin(input = {}) {
             }
           },
         },
-      // Linux 上浏览器 / 客户端导入走不通（lib/cdp.mjs、lib/desktop.mjs 只覆盖
-      // Windows 和 macOS），只留粘贴 Cookie，免得点进去才失败。
-      ].filter((method) => process.platform !== 'linux' || !method.keyless),
+      // 哪条入口在这台机器上能用，就在列表里留哪条，剩下的直接不显示，
+      // 免得点进去才发现不行。
+      //   Linux   —— 浏览器（CDP）和客户端（DPAPI）都走不通，只留粘贴 Cookie
+      //   macOS   —— 浏览器那条能用（lib/cdp.mjs 跨平台），客户端那条不行
+      //              （lib/desktop.mjs 的 DPAPI 是 Windows 专有，见 dpapi.mjs）
+      //   Windows —— 全都可用
+      ].filter((method) => {
+        if (process.platform === 'linux') return !method.keyless
+        if (process.platform !== 'win32') return !method.desktop
+        return true
+      }),
 
       async loader(getAuth) {
         return {
