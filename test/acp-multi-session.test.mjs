@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { AcpClient } from '../lib/acp.mjs'
 import {
@@ -57,14 +57,22 @@ test('isSessionBusy 识别 -32901 与 session is busy', () => {
   assert.equal(isSessionBusy(new Error('other error')), false)
 })
 
-test('busyFork：同 key 并发冲突时自动 fork 新会话且不报错', async () => {
+test('busyFork：串行链内原子占位，同 key 并发只 fork 1 次且不撞 -32901', async () => {
   const map = new Map()
   const sessions = { async get(k) { return map.get(k) }, async put(k, v) { map.set(k, v) } }
   const client = new AcpClient({ exe: fakeExe, args: fakeArgs, idleMs: 0 })
   const origPrompt = client.prompt.bind(client)
+  const origNew = client.newSession.bind(client)
+  let created = 0
+  let busyHits = 0
   const active = new Set()
+  client.newSession = async (...args) => {
+    created += 1
+    return origNew(...args)
+  }
   client.prompt = async (sid, text, timeoutMs) => {
     if (active.has(sid)) {
+      busyHits += 1
       throw Object.assign(new Error('豆包 CLI 报错：The session is busy.（-32901）'), { status: 502, code: 'acp_error' })
     }
     active.add(sid)
@@ -87,6 +95,8 @@ test('busyFork：同 key 并发冲突时自动 fork 新会话且不报错', asyn
     const [b1, b2] = await Promise.all([drain(r1), drain(r2)])
     assert.equal(r1.status, 200)
     assert.equal(r2.status, 200)
+    assert.equal(busyHits, 0, '串行链内原子占位后，两个并发请求不应再撞上同一条会话')
+    assert.equal(created, 2, '只应建原会话 1 个 + fork 1 个')
     assert.notEqual(r1.headers.get('x-doubao-session'), r2.headers.get('x-doubao-session'))
     assert.ok(!b1.includes('acp_error') && !b2.includes('acp_error'))
   } finally {
@@ -94,11 +104,45 @@ test('busyFork：同 key 并发冲突时自动 fork 新会话且不报错', asyn
   }
 })
 
-test('formatToolProgress 过滤占位标题并格式化进行中/失败事件', () => {
+test('busyFork：applySessionOptions 阶段报 -32901 也会 fork 重试', async () => {
+  let seq = 0
+  let setCount = 0
+  const fakeClient = {
+    ensureStarted: async () => {},
+    newSession: async () => ({ sessionId: `s-${++seq}` }),
+    loadSession: async () => ({}),
+    modelsForSession: () => [],
+    setSessionConfigOption: async (sid) => {
+      setCount += 1
+      if (sid === 's-1') {
+        throw Object.assign(new Error('豆包 CLI 报错：The session is busy.（-32901）'), { status: 502, code: 'acp_error' })
+      }
+    },
+    onUpdate: () => () => {},
+    onActivity: () => () => {},
+    prompt: async () => ({ stopReason: 'end_turn' }),
+    stop: () => {},
+  }
+  const sessions = { async get() {}, async put() {} }
+  const req = new Request('https://example.com', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'acp-x', messages: [{ role: 'user', content: 'hi' }], reasoning_effort: 'low' }),
+  })
+  const res = await chatAcp({ client: fakeClient, sessions, busyFork: true }, req)
+  await drain(res)
+  assert.equal(res.status, 200)
+  assert.equal(res.headers.get('x-doubao-session'), 's-2')
+  assert.equal(setCount, 2)
+})
+
+test('formatToolProgress 过滤占位标题并输出中文标签', () => {
   assert.equal(formatToolProgress({ sessionUpdate: 'tool_call', title: '继续处理任务中', kind: 'read', status: 'in_progress' }), '')
-  assert.equal(formatToolProgress({ sessionUpdate: 'tool_call_update', title: '列出当前目录文件', kind: 'read', status: 'in_progress' }), '[read] 列出当前目录文件\n')
+  assert.equal(formatToolProgress({ sessionUpdate: 'tool_call_update', title: '列出当前目录文件', kind: 'read', status: 'in_progress' }), '[读文件] 列出当前目录文件\n')
+  assert.equal(formatToolProgress({ sessionUpdate: 'tool_call_update', title: '运行测试', kind: 'execute', status: 'in_progress' }), '[执行命令] 运行测试\n')
+  assert.equal(formatToolProgress({ sessionUpdate: 'tool_call_update', title: '查配置', kind: 'search', status: 'in_progress' }), '[搜索] 查配置\n')
   assert.equal(formatToolProgress({ sessionUpdate: 'tool_call_update', title: '列出当前目录文件', kind: 'read', status: 'completed' }), '')
-  assert.equal(formatToolProgress({ sessionUpdate: 'tool_call_update', title: '读文件', kind: 'read', status: 'failed' }), '[read:failed] 读文件\n')
+  assert.equal(formatToolProgress({ sessionUpdate: 'tool_call_update', title: '读文件', kind: 'read', status: 'failed' }), '[读文件 · 失败] 读文件\n')
 })
 
 test('toolProgress 推送工具进度到 reasoning_content 且按 toolCallId 去重', async () => {
@@ -125,10 +169,10 @@ test('toolProgress 推送工具进度到 reasoning_content 且按 toolCallId 去
     body: JSON.stringify({ model: 'acp-x', messages: [{ role: 'user', content: 'hi' }] }),
   })
   const sse = await drain(await chatAcp({ client: fakeClient, sessions, toolProgress: true }, req))
-  const matches = sse.match(/\[read\] 读取配置\\n/g) ?? []
+  const matches = sse.match(/\[读文件\] 读取配置\\n/g) ?? []
   assert.equal(matches.length, 1, '同一 toolCallId 的相同进度应去重为 1 次')
   assert.ok(!sse.includes('继续处理任务中'), '应跳过占位标题')
-  assert.ok(sse.includes('"reasoning_content":"[read] 读取配置\\n"'))
+  assert.ok(sse.includes('"reasoning_content":"[读文件] 读取配置\\n"'))
   assert.ok(sse.includes('"content":"完成"'))
 })
 

@@ -853,16 +853,19 @@ export default async function DoubaoPodPlugin(input = {}) {
             if (isAcpModel(peeked?.model)) {
               const binding = bindingOf(await getAuth())
               const cliUid = resolveCliUid(binding)
+              const envOn = (name) => /^(1|true|yes|on)$/i.test(String(process.env[name] ?? '').trim())
+              const useTaskKey = envOn('DOUBAO_ACP_TASK_KEY')
+              const useBusyFork = envOn('DOUBAO_ACP_BUSY_FORK')
               return chatAcp({
                 client: await getAcpClient(cliUid),
                 sessions: acpSessions,
-                busyFork: true,
+                busyFork: useBusyFork,
                 toolProgress: true,
                 // 会话怎么复用见 lib/acp-chat.mjs 的 acpSessionKey：有客户端会话标识
-                // （x-magpie-session）就按「会话 + 模型」，没有则按首条用户消息哈希分桶，
-                // 避免并发子代理撞到同一条 ACP 会话报 -32901。
+                // （x-magpie-session）就按「会话 + 模型」，默认退回「目录 + 模型」。
+                // 设 DOUBAO_ACP_TASK_KEY=1 后，缺会话头时按首条用户消息哈希分桶（适合单轮子代理派活）。
                 // 外层再按 cliUid 分桶：sessionId 在 CLI 那边，不能跨账号复用。
-                keyOf: (cwd, model, control) => `${cliUid ?? 'default'}|${acpSessionKey(request, cwd, model, control, peeked?.messages)}`,
+                keyOf: (cwd, model, control) => `${cliUid ?? 'default'}|${acpSessionKey(request, cwd, model, control, useTaskKey ? peeked?.messages : undefined)}`,
               }, request, init)
             }
             return chat(sessionFor(await getAuth()), request, init)
