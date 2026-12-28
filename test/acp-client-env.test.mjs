@@ -154,11 +154,18 @@ test('与 acp-profile 对接：子进程看到四个指向隔离根的变量', a
     c = new AcpClient({ exe: fakeExe, args: fakeArgs, idleMs: 0, env, dataRoot: root })
     await c.ensureStarted()
     const seen = c.agentInfo.env
-    assert.equal(seen.USERPROFILE, root)
+    if (process.platform === 'win32') {
+      assert.equal(seen.USERPROFILE, root)
+      assert.equal(seen.LOCALAPPDATA, join(root, 'AppData', 'Local'))
+      assert.equal(seen.APPDATA, join(root, 'AppData', 'Roaming'))
+    } else {
+      // Linux / macOS 走 XDG（#56）：CLI 认 $XDG_DATA_HOME/doubao_cli
+      assert.equal(seen.XDG_DATA_HOME, join(root, '.local', 'share'))
+      assert.equal(seen.XDG_CONFIG_HOME, join(root, '.config'))
+      assert.equal(seen.XDG_CACHE_HOME, join(root, '.cache'))
+    }
     assert.equal(seen.HOME, root)
-    assert.equal(seen.LOCALAPPDATA, join(root, 'AppData', 'Local'))
-    assert.equal(seen.APPDATA, join(root, 'AppData', 'Roaming'))
-    assert.notEqual(seen.USERPROFILE, process.env.USERPROFILE, '不能还是父进程的真实 profile')
+    assert.notEqual(seen.HOME, process.env.HOME, '不能还是父进程的真实 HOME')
   } finally {
     c?.stop()
     restoreEnv()

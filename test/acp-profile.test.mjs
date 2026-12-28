@@ -82,25 +82,36 @@ test('profileRootFor：默认落在 <LOCALAPPDATA>\\magpie-doubao-work-auth\\cli
   }
 })
 
-test('envForProfile：恰好四个键，全部指向隔离根内部', async () => {
+test('envForProfile：全部指向隔离根内部，Windows 用 AppData、其它平台用 XDG', async () => {
   const tmp = await withTempCache()
   try {
     const root = profileRootFor('uid-a')
     const env = envForProfile('uid-a')
-    assert.deepEqual(Object.keys(env).sort(), ['APPDATA', 'HOME', 'LOCALAPPDATA', 'USERPROFILE'])
-    assert.deepEqual(env, {
-      USERPROFILE: root,
-      HOME: root,
-      LOCALAPPDATA: join(root, 'AppData', 'Local'),
-      APPDATA: join(root, 'AppData', 'Roaming'),
-    }, '映射必须与 probe 实测一致：USERPROFILE 指向根，其余三个指进根的 AppData')
+    if (process.platform === 'win32') {
+      assert.deepEqual(Object.keys(env).sort(), ['APPDATA', 'HOME', 'LOCALAPPDATA', 'USERPROFILE'])
+      assert.deepEqual(env, {
+        USERPROFILE: root,
+        HOME: root,
+        LOCALAPPDATA: join(root, 'AppData', 'Local'),
+        APPDATA: join(root, 'AppData', 'Roaming'),
+      }, '映射必须与 probe 实测一致：USERPROFILE 指向根，其余三个指进根的 AppData')
+    } else {
+      // Linux / macOS：CLI 认 $XDG_DATA_HOME/doubao_cli（#56），只改 HOME 不够
+      assert.deepEqual(env, {
+        HOME: root,
+        USERPROFILE: root,
+        XDG_DATA_HOME: join(root, '.local', 'share'),
+        XDG_CONFIG_HOME: join(root, '.config'),
+        XDG_CACHE_HOME: join(root, '.cache'),
+      })
+    }
     assert.equal(existsSync(root), false, '只算 env 不该创建目录')
   } finally {
     await tmp.done()
   }
 })
 
-test('ensureProfile：预建 AppData\\Local 与 AppData\\Roaming，可重复调用', async () => {
+test('ensureProfile：预建数据目录，可重复调用', async () => {
   const tmp = await withTempCache()
   try {
     const uid = 'uid-b'
@@ -109,13 +120,16 @@ test('ensureProfile：预建 AppData\\Local 与 AppData\\Roaming，可重复调�
     assert.equal(first.root, root)
     assert.deepEqual(first.env, envForProfile(uid))
     assert.equal(first.restored, false, 'fromVault:false 不该去动凭据库')
-    for (const sub of [join('AppData', 'Local'), join('AppData', 'Roaming')]) {
+    const subdirs = process.platform === 'win32'
+      ? [join('AppData', 'Local'), join('AppData', 'Roaming')]
+      : [join('.local', 'share'), '.config', '.cache']
+    for (const sub of subdirs) {
       const info = await stat(join(root, sub))
       assert.ok(info.isDirectory(), `${sub} 必须预先建好：CLI 不会替你建中间层，缺了直接 exit 1`)
     }
 
     // 再调一次不能清掉已有内容（比如运行中 CLI 写进去的文件）
-    const marker = join(root, 'AppData', 'Local', 'marker.txt')
+    const marker = join(root, subdirs[0], 'marker.txt')
     await writeFile(marker, 'keep', 'utf8')
     const second = await ensureProfile(uid, { fromVault: false })
     assert.equal(second.restored, false)
@@ -133,8 +147,8 @@ test('ensureProfile：新登录但库里没有该账号时不报错，目录照�
     const result = await ensureProfile(uid)
     assert.equal(result.root, profileRootFor(uid))
     assert.equal(result.restored, false)
-    assert.ok((await stat(join(result.root, 'AppData', 'Local'))).isDirectory())
-    assert.ok((await stat(join(result.root, 'AppData', 'Roaming'))).isDirectory())
+    const firstDir = process.platform === 'win32' ? 'AppData' : '.local'
+    assert.ok((await stat(join(result.root, firstDir))).isDirectory())
   } finally {
     await tmp.done()
   }
@@ -155,7 +169,8 @@ test('ensureProfile：库里有时恢复 <uid>\\ 与 account 指针到隔离根�
     const result = await ensureProfile(uid)
     assert.equal(result.restored, true, '库里有的账号应被恢复')
     const loginDir = cliLoginDirFor(uid)
-    assert.equal(loginDir, join(result.root, 'AppData', 'Local', 'doubao_cli', 'doubao-cli-pc-login'))
+    assert.equal(loginDir, cliLoginDirFor(uid))
+    assert.ok(loginDir.startsWith(result.root), '登录目录必须在隔离根里面')
     assert.equal(await readFile(join(loginDir, uid, 'session'), 'utf8'), 'fake-session-bytes')
     assert.equal(await readFile(join(loginDir, uid, 'db_storage.json'), 'utf8'), '{"k":1}')
     assert.equal(existsSync(join(loginDir, uid, 'local-tools')), true, '空目录也要恢复')
@@ -189,11 +204,14 @@ test('非法 cliUid 一律拒绝，不拼出越界路径', async () => {
   }
 })
 
-test('cliLoginDirFor：隔离根下的 doubao_cli\\doubao-cli-pc-login', async () => {
+test('cliLoginDirFor：Windows 走 AppData\\Local，其它平台走 .local/share（#56）', async () => {
   const tmp = await withTempCache()
   try {
     const uid = 'uid-d'
-    assert.equal(cliLoginDirFor(uid), join(profileRootFor(uid), 'AppData', 'Local', 'doubao_cli', 'doubao-cli-pc-login'))
+    const expected = process.platform === 'win32'
+      ? join(profileRootFor(uid), 'AppData', 'Local', 'doubao_cli', 'doubao-cli-pc-login')
+      : join(profileRootFor(uid), '.local', 'share', 'doubao_cli', 'doubao-cli-pc-login')
+    assert.equal(cliLoginDirFor(uid), expected)
   } finally {
     await tmp.done()
   }

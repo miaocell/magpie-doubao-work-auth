@@ -83,7 +83,9 @@ test('#57 POSIX 起进程要成组，Windows 不开 detached', () => {
   const linux = spawnOptionsFor({ HOME: '/tmp/x' }, 'linux')
   assert.equal(linux.detached, true, '不成组长就没法 kill(-pid) 收整棵树')
   assert.equal(linux.env.HOME, '/tmp/x')
-  assert.equal(linux.env.PATH, process.env.PATH, 'env 是在父环境上合并的，不能整个替换')
+  // 合并是在父环境上做的：随便挑一个父进程变量，必须原样还在（PATH 在 Windows 上叫 Path，挑键名不挑 PATH）
+  const parentKey = Object.keys(process.env)[0]
+  assert.equal(linux.env[parentKey], process.env[parentKey], 'env 是在父环境上合并的，不能整个替换')
 
   const darwin = spawnOptionsFor(undefined, 'darwin')
   assert.equal(darwin.detached, true)
