@@ -4,6 +4,9 @@
 
 ## 未发布
 
+- **Linux 上能用「从本机豆包 CLI 账号添加」了。** 之前这个入口跟「浏览器登录」「读客户端」一起被平台过滤掉了——过滤看的是 `keyless`，而那条入口只是不碰网页，本来就跨平台。现在按能力标记判断（`lib/login-methods.mjs`），Linux 保留粘贴 Cookie 和 CLI 账号两条。
+- **Linux 的 CLI 隔离目录改成 XDG 布局，`acp-` 模型能认到了。** 隔离根原来是 Windows 的 `AppData/Local/doubao_cli`，Linux 版 CLI 只认 `$XDG_DATA_HOME/doubao_cli`（默认 `~/.local/share`），恢复进去的登录态它根本不读。现在按平台选布局，Linux 覆盖 `XDG_DATA_HOME` / `XDG_CONFIG_HOME` / `XDG_CACHE_HOME`；顺带把真实数据根下的 `device`、`keys/`、`cloud_config/` 复制进隔离根，缺了这几样 CLI 过不了设备身份校验（`auth_unavailable`）。
+- **Linux 上切账号不会再串号。** 之前只有 Windows 用 `taskkill /T /F` 收进程树，其它平台只杀主进程，`--type=service` 的共享服务留成孤儿，新账号的 client 连上去会拿旧账号出票。现在 POSIX 上 CLI 以 `detached` 起成进程组组长，停止和空闲回收都 `kill(-pid)` 整组，不退再补一发 `SIGKILL`。
 - **客户端换了包装导致提问带不干净时，现在有一个开关能抓原文。** 设 `DOUBAO_ACP_RAW_DUMP=<文件路径>`，ACP 那条路每轮会把最后一条 user 消息的原文、实际发给 CLI 的文本、原文里出现的标签名追加写进那个文件；不设就完全不写，行为不变。
 - **长回复、长思考不再被 90 秒空闲超时误杀。** 网页读流的空闲超时从 90 秒提到 3 分钟（和 ACP 那条路一致），要调设 `DOUBAO_IDLE_TIMEOUT_MS`（毫秒），比如 `600000` 就是 10 分钟。
 - **每日签到现在能签了：开一个无头浏览器打开活动页，点页面上的签到卡片。** 自己拼 `landing/checkin` 请求拿不到（710010702），而且失败那一次会把当天的领取资格吃掉；活动页在电脑版环境下渲染的卡片是页面自己带签名去领的。magpie 要求签到时（开了自动签到或点了「立即签到」）插件用本机 Chrome / Edge 无头打开 `doubao.com/pc/agent-explore`，点 `[data-reward-code="daily_signin"]`，读页面回执。点之前先把「今天点过了」落盘，一天只点一次；当天再问只回读状态。要关掉设 `DOUBAO_CHECKIN_BROWSER=off`。

@@ -22,6 +22,7 @@ import { importDesktop } from './lib/desktop.mjs'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { cacheRoot } from './lib/paths.mjs'
+import { loginMethodAllowed } from './lib/login-methods.mjs'
 import { createAcpSessionStore } from './lib/acp-session-store.mjs'
 import { cookiesFromHeader, clientInfoFromCookies } from './lib/cookie-import.mjs'
 import { cookiesFromDebugPort, launchDebugBrowser } from './lib/cdp.mjs'
@@ -700,6 +701,9 @@ export default async function DoubaoPodPlugin(input = {}) {
         {
           type: 'api',
           keyless: true,
+          // 这个入口不碰浏览器、也不碰 DPAPI，只有本机的 doubao CLI——跨平台可用。
+          // 单独标一个 cli，是为了别让「keyless」继续兼职表示「Windows / macOS 专有」（#55）。
+          cli: true,
           label: '从本机豆包 CLI 账号添加（需已 doubao login）',
           placeholder: '本机已登录的豆包 CLI 账号',
           // 老版 magpie 不认下面的 ask 钩子时的退路：手填用户 ID
@@ -821,16 +825,8 @@ export default async function DoubaoPodPlugin(input = {}) {
           },
         },
       // 哪条入口在这台机器上能用，就在列表里留哪条，剩下的直接不显示，
-      // 免得点进去才发现不行。
-      //   Linux   —— 浏览器（CDP）和客户端（DPAPI）都走不通，只留粘贴 Cookie
-      //   macOS   —— 浏览器那条能用（lib/cdp.mjs 跨平台），客户端那条不行
-      //              （lib/desktop.mjs 的 DPAPI 是 Windows 专有，见 dpapi.mjs）
-      //   Windows —— 全都可用
-      ].filter((method) => {
-        if (process.platform === 'linux') return !method.keyless
-        if (process.platform !== 'win32') return !method.desktop
-        return true
-      }),
+      // 免得点进去才发现不行。判断规则和理由见 lib/login-methods.mjs。
+      ].filter((method) => loginMethodAllowed(method)),
 
       async loader(getAuth) {
         return {
