@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { AcpClient } from '../lib/acp.mjs'
 import {
   chatAcp, isAcpModel, acpModelId, rawModelId, lastUserText, workDirOf,
-  stripReminders, acpSessionKey, workDirInMessages, sessionControlOf, normalizeEffort,
+  stripReminders, acpSessionKey, acpSessionIds, workDirInMessages, sessionControlOf, normalizeEffort,
 } from '../lib/acp-chat.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -611,5 +611,48 @@ test('DOUBAO_ACP_RAW_DUMP：设了才把原文落盘，认不出的包装能一�
   } finally {
     delete process.env.DOUBAO_ACP_RAW_DUMP
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('会话键按前缀分：第二轮靠种子接回第一轮那条 ACP 会话，另一段对话另开（#52）', async () => {
+  const client = makeClient()
+  const sessions = makeSessions()
+  // 模拟 index.mjs 里的 keyOf：返回 { key, seed }，seed 会真的被 put 进会话表
+  const keyOf = (cwd, model, control, messages) => acpSessionIds(new Request('https://example.com'), cwd, model, control, messages)
+  const ask = async (messages) => {
+    const res = await chatAcp({ client, sessions, keyOf }, new Request('https://www.doubao.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-magpie-work-dir': WORKDIR },
+      body: JSON.stringify({ model: 'acp-x', messages }),
+    }))
+    await drain(res)
+    return res.headers.get('x-doubao-session')
+  }
+  try {
+    const first = await ask([{ role: 'user', content: '第一问' }])
+    const second = await ask([
+      { role: 'user', content: '第一问' },
+      { role: 'assistant', content: '答一' },
+      { role: 'user', content: '第二问' },
+    ])
+    const third = await ask([
+      { role: 'user', content: '第一问' },
+      { role: 'assistant', content: '答一' },
+      { role: 'user', content: '第二问' },
+      { role: 'assistant', content: '答二' },
+      { role: 'user', content: '第三问' },
+    ])
+    assert.equal(second, first, '同一段对话第二轮必须接回第一轮那条会话，否则历史全丢')
+    assert.equal(third, first, '第三轮的前缀又是新的，还得靠种子接回来')
+
+    const other = await ask([
+      { role: 'user', content: '另一段对话' },
+      { role: 'assistant', content: '答' },
+      { role: 'user', content: '接着问' },
+    ])
+    assert.notEqual(other, first, '另一段对话不能接到上面那条会话上（#52 串话）')
+  } finally {
+    client.stop()
+    delete process.env.FAKE_ACP_MODE
   }
 })

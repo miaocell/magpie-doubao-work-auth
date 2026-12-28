@@ -33,7 +33,7 @@ import { normalizeQuota } from './lib/quota.mjs'
 import { ProviderError } from './lib/errors.mjs'
 import { icon } from './lib/icon.mjs'
 import { AcpClient, cliAvailable, permissionDecision } from './lib/acp.mjs'
-import { chatAcp, isAcpModel, acpModelId, acpSessionKey } from './lib/acp-chat.mjs'
+import { chatAcp, isAcpModel, acpModelId, acpSessionIds } from './lib/acp-chat.mjs'
 import { scanCliAccounts, importCliAccount, listVaultCliAccounts } from './lib/cli-vault.mjs'
 import { ensureProfile, envForProfile, profileRootFor } from './lib/acp-profile.mjs'
 import {
@@ -850,18 +850,21 @@ export default async function DoubaoPodPlugin(input = {}) {
               const binding = bindingOf(await getAuth())
               const cliUid = resolveCliUid(binding)
               const envOn = (name) => /^(1|true|yes|on)$/i.test(String(process.env[name] ?? '').trim())
-              const useTaskKey = envOn('DOUBAO_ACP_TASK_KEY')
               const useBusyFork = envOn('DOUBAO_ACP_BUSY_FORK')
               return chatAcp({
                 client: await getAcpClient(cliUid),
                 sessions: acpSessions,
                 busyFork: useBusyFork,
                 toolProgress: true,
-                // 会话怎么复用见 lib/acp-chat.mjs 的 acpSessionKey：有客户端会话标识
-                // （x-magpie-session）就按「会话 + 模型」，默认退回「目录 + 模型」。
-                // 设 DOUBAO_ACP_TASK_KEY=1 后，缺会话头时按首条用户消息哈希分桶（适合单轮子代理派活）。
+                // 会话怎么复用见 lib/acp-chat.mjs 的 acpSessionIds：客户端给了会话标识就按它分，
+                // 没给就按「这段对话已经定了的前缀」算哈希，第一轮用首条 user 文本当种子键。
+                // 设 DOUBAO_ACP_SESSION_KEY=legacy 可以整体退回「目录 + 模型」的老行为。
                 // 外层再按 cliUid 分桶：sessionId 在 CLI 那边，不能跨账号复用。
-                keyOf: (cwd, model, control) => `${cliUid ?? 'default'}|${acpSessionKey(request, cwd, model, control, useTaskKey ? peeked?.messages : undefined)}`,
+                keyOf: (cwd, model, control, messages) => {
+                  const ids = acpSessionIds(request, cwd, model, control, messages)
+                  const prefix = `${cliUid ?? 'default'}|`
+                  return { key: prefix + ids.key, seed: ids.seed ? prefix + ids.seed : '' }
+                },
               }, request, init)
             }
             return chat(sessionFor(await getAuth()), request, init)
