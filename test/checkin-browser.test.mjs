@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import {
-  browserCheckinEnabled, decideCard, desktopUserAgent, readCheckinReceipt, EXPLORE_URL, CARD_SELECTOR,
+  browserCheckinEnabled, decideCard, desktopUserAgent, readCheckinReceipt, mouseTrail, EXPLORE_URL, CARD_SELECTOR,
 } from '../lib/checkin-browser.mjs'
 import { localDay, readDayRecord, writeDayRecord, checkinRecordPath } from '../lib/checkin.mjs'
 
@@ -72,4 +72,22 @@ test('当日签到记录：写进去能读到，隔天当没有', () => {
     else process.env.DOUBAO_WORK_CACHE = dir
     try { rmSync(temp, { recursive: true, force: true }) } catch { /* 清理失败不影响 */ }
   }
+})
+
+test('拟人鼠标轨迹：终点精确落在按钮中心，中间点带摆动但不偏离', () => {
+  const from = { x: 100, y: 200 }
+  const to = { x: 420, y: 560 }
+  const points = mouseTrail(from, to)
+  assert.equal(points.length, 8)
+  assert.deepEqual(points.at(-1), to, '最后一定落在目标点上，否则按下去的是别处')
+  assert.ok(!points.some((p) => p.x === from.x && p.y === from.y), '第一步就该动起来')
+  // 单调推进：x、y 都不回头（摆动幅度远小于总距离）
+  for (let i = 1; i < points.length; i++) {
+    assert.ok(points[i].x > points[i - 1].x - 8, `x 不该大幅回退：${JSON.stringify(points)}`)
+    assert.ok(points[i].y > points[i - 1].y - 8, `y 不该大幅回退：${JSON.stringify(points)}`)
+  }
+  // 点数可调，但有个上下限，免得一次点几百下
+  assert.equal(mouseTrail(from, to, 2).length, 2)
+  assert.equal(mouseTrail(from, to, 999).length, 20)
+  assert.equal(mouseTrail(from, to, 0).length, 8)
 })
