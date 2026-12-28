@@ -1,0 +1,24 @@
+name: test
+
+on:
+  push:
+    branches: [main, next]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: node --test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # 三个平台都跑：Linux / macOS 那两条路本机验不了（没有环境），
+        # 靠这里真的把 POSIX 分支跑一遍——进程组回收、XDG 目录、登录入口过滤都在里面。
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test "test/*.test.mjs"
