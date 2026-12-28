@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { AcpClient } from '../lib/acp.mjs'
 import {
@@ -588,4 +589,27 @@ test('记住的会话 load 失败退回新建时打日志（不再静默丢上�
   }
   assert.ok(warns.some((line) => line.includes('gone-session-zzz') && line.includes('改开新会话')), `应有退回新建的日志：${JSON.stringify(warns)}`)
   assert.equal(sessions.map.get('k')?.acpSessionId, 'fake-session-1', '键下应改成新建的会话')
+})
+
+test('DOUBAO_ACP_RAW_DUMP：设了才把原文落盘，认不出的包装能一眼看出标签名（#52）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'doubao-raw-'))
+  const file = join(dir, 'raw.txt')
+  try {
+    // 没设环境变量时不留任何痕迹
+    assert.equal(lastUserText([{ role: 'user', content: '普通的问题' }]), '普通的问题')
+    assert.equal(existsSync(file), false, '没设 DOUBAO_ACP_RAW_DUMP 时不该写文件')
+
+    process.env.DOUBAO_ACP_RAW_DUMP = file
+    // 客户端换了包装：提问挪进了 <user_request>，我们只认 <user_query>，整段会被原样发过去
+    const raw = '<context>\n<current_time>2026-12-28</current_time>\n</context>\n<user_request>明天天气</user_request>'
+    assert.equal(lastUserText([{ role: 'user', content: raw }]), raw)
+
+    const saved = readFileSync(file, 'utf8')
+    assert.ok(saved.includes('tags: context, current_time, user_request'), `应列出原文里的标签名：${saved}`)
+    assert.ok(saved.includes('明天天气'), '原文要落盘')
+    assert.ok(saved.includes('sent:'), '实际发出去的文本也要落盘')
+  } finally {
+    delete process.env.DOUBAO_ACP_RAW_DUMP
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
