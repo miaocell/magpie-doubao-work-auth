@@ -17,6 +17,7 @@
  */
 import { buildProvider, buildModels, magpieModels, markFellBack } from './lib/models.mjs'
 import { DesktopSession, FALLBACK_BOT } from './lib/session.mjs'
+import { FeishuSession } from './lib/feishu.mjs'
 import { importDesktop } from './lib/desktop.mjs'
 import { cookiesFromHeader, clientInfoFromCookies } from './lib/cookie-import.mjs'
 import { cookiesFromDebugPort, launchDebugBrowser } from './lib/cdp.mjs'
@@ -65,7 +66,9 @@ export default async function DoubaoPodPlugin(input = {}) {
     let session = sessions.get(binding.uid)
     if (!session) {
       // 没记 userDataDir 时不塞默认值，让 load() 自己去候选路径里找
-      session = new DesktopSession({ ...binding })
+      // 飞书源单独一个类：它每次都要回飞书读盘续期，TTL 和回落策略都不一样
+      const Session = binding.source === 'feishu' ? FeishuSession : DesktopSession
+      session = new Session({ ...binding })
       sessions.set(binding.uid, session)
     }
     return session
@@ -105,6 +108,41 @@ export default async function DoubaoPodPlugin(input = {}) {
       // 浏览器 / 客户端路径，那些只覆盖 Windows 和 macOS。Linux 上留着这两个选项
       // 只会让人点进去失败，所以按平台过滤，只留粘贴 Cookie。
       methods: [
+        // ⓪ 接入飞书 —— 主推路径：一个输入框都不弹，直接读飞书里已经登录的那个账号
+        //    （飞书把豆包工作当内嵌页面跑，登录态是 passport SSO 票据，
+        //    在飞书自己的 Chromium profile 里，不用填任何东西）
+        {
+          type: 'api',
+          keyless: true,
+          label: '从飞书接入豆包工作（免登录）',
+          placeholder: '直接读飞书里登着的豆包工作账号，什么都不用填',
+          async authorize(_inputs, { signal } = {}) {
+            const session = new FeishuSession({ profile: 'auto' }, { elevateVss: true })
+            try {
+              await session.ready(signal)
+            } catch (cause) {
+              const error = String(cause?.message || cause).slice(0, 520)
+              log('warn', `接入飞书失败：${error}`)
+              return { type: 'failed', error }
+            }
+            await adopt(session, { profile: session.profile, source: 'feishu' })
+            return {
+              type: 'success',
+              key: JSON.stringify({
+                version: 1, uid: session.uid, source: 'feishu',
+                profile: session.profile, bot: session.bot,
+              }),
+              accountId: String(session.uid),
+              metadata: {
+                email: `${session.name} · 飞书`,
+                uid: session.uid,
+                profile: session.profile,
+                source: 'feishu',
+              },
+            }
+          },
+        },
+
         // ① 粘贴 Cookie —— 不依赖任何客户端，多平台都能用
         {
           type: 'api',

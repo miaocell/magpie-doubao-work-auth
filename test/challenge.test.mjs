@@ -1,58 +1,52 @@
-import { test } from 'node:test'
+import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { DesktopSession } from '../lib/session.mjs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
-function fakeSession() {
-  const s = new DesktopSession({ uid: 'x' })
+// 冷却会落盘到 cacheRoot()/challenges/，测试里指到临时目录，别碰真实账号的数据。
+const sandbox = await mkdtemp(join(tmpdir(), 'challenge-test-'))
+process.env.DOUBAO_WORK_CACHE = join(sandbox, 'cache')
+after(() => rm(sandbox, { recursive: true, force: true }))
+
+const { DesktopSession } = await import('../lib/session.mjs')
+
+function fakeSession(uid = 'x') {
+  const s = new DesktopSession({ uid })
   s.json = async () => ({})
   return s
 }
 
-test('noteChallenge 设置 5 分钟冷却并重置探测时间点', () => {
-  const s = fakeSession()
-  s.lastProbeAt = 12345
+test('noteChallenge 设置 5 分钟冷却', async () => {
+  const s = fakeSession('u1')
   s.noteChallenge()
   assert.ok(s.challengeLeft() > 290_000)
-  assert.equal(s.lastProbeAt, 0)
+  assert.equal(typeof s.probeChallenge, 'undefined', '不再用 launch 探测放行（会误判）')
+  // 等落盘写完
+  await new Promise((r) => setTimeout(r, 30))
 })
 
-test('探测成功（上游放行）提前清除冷却', async () => {
-  const s = fakeSession()
+test('冷却落盘：宿主重启（新会话对象）后冷却还在', async () => {
+  const s = fakeSession('persist-uid')
+  s.noteChallenge(120_000)
+  await new Promise((r) => setTimeout(r, 30))
+  const again = new DesktopSession({ uid: 'persist-uid' })
+  await again.challengeReady
+  assert.ok(again.challengeLeft() > 100_000, '落盘的冷却要读回来')
+})
+
+test('不同账号的冷却互不影响', async () => {
+  const a = fakeSession('uid-a')
+  a.noteChallenge(120_000)
+  await new Promise((r) => setTimeout(r, 30))
+  const b = new DesktopSession({ uid: 'uid-b' })
+  await b.challengeReady
+  assert.equal(b.challengeLeft(), 0)
+})
+
+test('没有 uid 的会话不落盘，也不会出错', async () => {
+  const s = new DesktopSession({})
   s.noteChallenge()
   assert.ok(s.challengeLeft() > 0)
-  const ok = await s.probeChallenge()
-  assert.equal(ok, true)
-  assert.equal(s.challengeLeft(), 0)
-})
-
-test('探测仍被 captcha 拦时保留冷却并续期', async () => {
-  const s = fakeSession()
-  s.noteChallenge()
-  s.json = async () => { throw Object.assign(new Error('验证'), { code: 'captcha_required', status: 403 }) }
-  const ok = await s.probeChallenge()
-  assert.equal(ok, false)
-  assert.ok(s.challengeLeft() > 0)
-})
-
-test('30 秒内不重复探测，避免推后风控解除', async () => {
-  const s = fakeSession()
-  s.noteChallenge()
-  s.json = async () => { throw Object.assign(new Error('验证'), { code: 'captcha_required', status: 403 }) }
-  let calls = 0
-  const orig = s.json
-  s.json = async () => { calls++; return orig() }
-  await s.probeChallenge() // 第一次探，仍被拦
-  assert.equal(calls, 1)
-  await s.probeChallenge() // 距上次不到 30s，不重探
-  assert.equal(calls, 1)
-})
-
-test('非 captcha 的网络错误不动冷却', async () => {
-  const s = fakeSession()
-  s.noteChallenge()
-  const before = s.challengeLeft()
-  s.json = async () => { throw new Error('network') }
-  const ok = await s.probeChallenge()
-  assert.equal(ok, false)
-  assert.ok(s.challengeLeft() <= before) // 没有被续期
+  await s.challengeReady
 })

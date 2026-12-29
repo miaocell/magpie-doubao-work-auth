@@ -46,6 +46,23 @@ test('未知错误落到 fallback 状态，不当成账号问题', () => {
   assert.equal(unknown.signIn, undefined)
 })
 
+test('未登记的上游码在文案里标出来，别把兜底写成实测', () => {
+  const unknown = upstreamError({ error_code: 710099999, message: '某个新码' }, 502)
+  assert.equal(unknown.status, 502)
+  assert.match(unknown.message, /未登记的错误码 710099999/, '诊断里要能看出是上游真报了个我们没认的码')
+  assert.equal(unknown.upstreamCode, 710099999)
+
+  // 没有码、纯上游 502：不该凭空编一个码出来
+  const bare = upstreamError({ message: '上游炸了' }, 502)
+  assert.equal(bare.upstreamCode, undefined)
+  assert.equal(bare.message, '上游炸了')
+
+  // 码不是安全整数（字符串、小数、NaN）就不往外展示
+  const weird = upstreamError({ error_code: 'abc-123', message: '怪码' }, 502)
+  assert.equal(weird.upstreamCode, undefined)
+  assert.doesNotMatch(weird.message, /未登记的错误码/)
+})
+
 test('errorResponse 保留 type 与 code，登录类额外带响应头', () => {
   const plain = errorResponse(new ProviderError('出错了', 400, 'invalid_param'))
   assert.equal(plain.status, 400)
