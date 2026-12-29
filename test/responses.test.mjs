@@ -165,3 +165,44 @@ test('responses 流式路径也要解析工具调用，不能把 JSON 当正文�
   assert.ok(text.includes('read_file'), '工具名要出现')
   assert.ok(!text.includes('output_text.delta'), '不该把 JSON 当正文发出去')
 })
+
+test('非流式：reasoning_content 折成独立的 reasoning 条目，排在正文前面', () => {
+  const out = chatToResponses({
+    created: 1,
+    model: 'm',
+    choices: [{ message: { content: '答案', reasoning_content: '先想一想' } }],
+    usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 },
+  }, 'm')
+  assert.equal(out.output[0].type, 'reasoning')
+  assert.equal(out.output[0].summary[0].text, '先想一想')
+  assert.equal(out.output[1].type, 'message')
+  assert.equal(out.output[1].content[0].text, '答案')
+})
+
+test('流式：思考内容走 reasoning_summary_text 事件，正文 output_index 顺延', async () => {
+  async function* deltas() {
+    yield { reasoning_content: '想' }
+    yield { reasoning_content: '一下' }
+    yield { content: '答案是 42' }
+  }
+  const stream = responsesEventStream(
+    { created: 1, model: 'm' },
+    deltas(),
+    () => ({ input_tokens: 0, output_tokens: 1, total_tokens: 1 }),
+  )
+  const reader = stream.getReader()
+  const dec = new TextDecoder()
+  let text = ''
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    text += dec.decode(value, { stream: true })
+  }
+  assert.ok(text.includes('response.reasoning_summary_text.delta'), '应有思考增量事件')
+  assert.ok(text.includes('"delta":"想"') && text.includes('"delta":"一下"'), '思考内容要分块发出去')
+  assert.ok(text.includes('"type":"reasoning"'), '最终 output 里要有 reasoning 条目')
+  // 正文的 output_text.delta 应该顺延到 output_index 1
+  const m = text.match(/event: response\.output_text\.delta\ndata: (\{.*\})/)
+  assert.ok(m, '应有正文增量事件')
+  assert.equal(JSON.parse(m[1]).output_index, 1)
+})

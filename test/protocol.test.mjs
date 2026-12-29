@@ -432,3 +432,44 @@ test('有文字时不补默认指令', () => {
   const text = body.messages[0].content_block.find((b) => b.block_type === 10000)?.content?.text_block?.text
   assert.equal(text, '这个按钮怎么改', '有文字时不该被替换')
 })
+
+// ── 长对话压缩档与复用会话 delta 对齐（#51）────────────────────────────────
+
+import { buildUsage } from '../lib/chat.mjs'
+
+function longRequest() {
+  const bigSys = 'S'.repeat(90_000)
+  const bigTools = Array.from({ length: 35 }, (_, i) => ({
+    type: 'function',
+    function: {
+      name: `tool_${i}`,
+      description: 'D'.repeat(1000),
+      parameters: { type: 'object', properties: { a: { type: 'string', description: 'P'.repeat(500) } } },
+    },
+  }))
+  const bigHist = Array.from({ length: 20 }, (_, i) => ({
+    role: i % 2 === 0 ? 'user' : 'assistant',
+    content: 'H'.repeat(15000),
+  }))
+  return {
+    model: 'x',
+    messages: [{ role: 'system', content: bigSys }, ...bigHist, { role: 'user', content: 'continue' }],
+    tools: bigTools,
+  }
+}
+
+test('压缩后的复用 delta 不比 prompt 大，也不再重发完整的 instructions（#51）', () => {
+  const prepared = prepareRequest(longRequest())
+  assert.ok(prepared.promptTruncated, '这组输入应当触发压缩')
+  assert.ok(
+    prepared.delta.length < prepared.prompt.length,
+    `delta ${prepared.delta.length} 应小于 prompt ${prepared.prompt.length}`,
+  )
+  assert.ok(!prepared.delta.includes('S'.repeat(4001)), 'instructions 应按压缩档裁到 4000 字符以内')
+})
+
+test('cacheDetail 用压缩后的同一口径算命中：复用轮次不该恒报 cached_tokens 0（#51）', () => {
+  const prepared = prepareRequest(longRequest())
+  const usage = buildUsage(prepared, 'ok', { system_prompt: 10000, messages: 130000, skills: 0, tools: 3154 }, prepared.delta.length)
+  assert.ok(usage.prompt_tokens_details?.cached_tokens > 0, `应算出缓存命中：${JSON.stringify(usage.prompt_tokens_details)}`)
+})

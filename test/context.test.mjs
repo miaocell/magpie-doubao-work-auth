@@ -51,6 +51,26 @@ test('改历史中段会换会话键', () => {
   )
 })
 
+test('历史里 system-reminder 的内容变了不影响会话键（#46）', () => {
+  const withReminder = (text) => {
+    const msgs = history()
+    msgs[1] = { role: 'user', content: `问题 0\n<system-reminder>\n${text}\n</system-reminder>` }
+    return prepareRequest({ model: 'x', messages: msgs })
+  }
+  const a = conversationKey(withReminder('今天是 12 月 21 日 10:00').conversation, selected)
+  const b = conversationKey(withReminder('今天是 12 月 21 日 10:05，打开了文件 foo.js').conversation, selected)
+  assert.equal(a.key, b.key, 'system-reminder 变了不该换会话键（否则每轮都在豆包里新开一个会话）')
+})
+
+test('真正的对话内容变了还是会换会话键（剥 reminder 不等于不哈希内容）', () => {
+  const msgs = history()
+  const changed = [...msgs]
+  changed[2] = { role: 'assistant', content: '另一个回答' }
+  const a = prepareRequest({ model: 'x', messages: msgs })
+  const b = prepareRequest({ model: 'x', messages: changed })
+  assert.notEqual(conversationKey(a.conversation, selected).key, conversationKey(b.conversation, selected).key)
+})
+
 test('换模型会换会话键——不同模型的上下文不通用', () => {
   const p = prepareRequest({ model: 'x', messages: history() })
   const a = conversationKey(p.conversation, selected).key

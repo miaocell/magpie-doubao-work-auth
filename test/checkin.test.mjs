@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readCheckin, CAMPAIGN_SCENE, SIGNIN_TASK, campaignGroup, checkin, _internal } from '../lib/checkin.mjs'
+import { rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { readCheckin, CAMPAIGN_SCENE, SIGNIN_TASK, campaignGroup, checkin, localDay, readDayRecord, writeDayRecord, _internal } from '../lib/checkin.mjs'
 import { parseCookieHeader, cookiesFromHeader, clientInfoFromCookies } from '../lib/cookie-import.mjs'
 
 /** 造一份和 v3/detail 同形的详情 */
@@ -189,4 +192,128 @@ test('设备标识能从 Cookie 里取到就取，取不到留空', () => {
 
   const empty = clientInfoFromCookies([{ name: 'sessionid', value: 'x' }])
   assert.equal(empty.deviceId, '')
+})
+
+// ---------------------------------------------------------------- 浏览器代签
+
+/** 可签的签到任务（task_status 2） */
+const claimable = () => ({ ...signin(), task_status: 2 })
+
+/** 可签的账号会话：detail 按队列返回，用来演「点完再回读」 */
+function claimableSession(details = [detail([claimable()])]) {
+  let index = 0
+  const writes = []
+  return {
+    writes,
+    uid: 'u-claim',
+    name: 'demo',
+    ready: async () => {},
+    launch: { ug_campaign_info: { campaign_group_code: CAMPAIGN_SCENE } },
+    json: async (path) => {
+      if (path.includes('/detail/')) {
+        const value = details[Math.min(index, details.length - 1)]
+        index += 1
+        return value
+      }
+      if (path.includes('/launch')) return { ug_campaign_info: { campaign_group_code: CAMPAIGN_SCENE } }
+      return {}
+    },
+    request: async (path) => { writes.push(path); throw new Error('不该发写请求') },
+  }
+}
+
+test('可签时走浏览器代签：先落预约，成功返回 claimed', async () => {
+  const dir = process.env.DOUBAO_WORK_CACHE
+  const temp = join(tmpdir(), `doubao-checkin-${process.pid}-a`)
+  process.env.DOUBAO_WORK_CACHE = temp
+  const session = claimableSession()
+  let reserved
+  const result = await checkin(session, {
+    browser: async (s, { reserve }) => {
+      await reserve()
+      reserved = readDayRecord(s.uid)
+      return { status: 'claimed', credit: 200, streak: 3, message: '签到成功，获得 200 额度。' }
+    },
+  })
+  try {
+    assert.equal(result.outcome, 'claimed')
+    assert.equal(result.credit, 200)
+    assert.equal(result.streak, 3)
+    assert.equal(reserved?.day, localDay(), '点之前已经把今天记下了')
+    assert.deepEqual(session.writes, [], '代签由页面自己发请求，插件不发')
+  } finally {
+    if (dir === undefined) delete process.env.DOUBAO_WORK_CACHE
+    else process.env.DOUBAO_WORK_CACHE = dir
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('当天已经点过：只回读状态，不再点第二次', async () => {
+  const dir = process.env.DOUBAO_WORK_CACHE
+  const temp = join(tmpdir(), `doubao-checkin-${process.pid}-b`)
+  process.env.DOUBAO_WORK_CACHE = temp
+  try {
+    writeDayRecord('u-claim', { day: localDay(), clickedAt: new Date().toISOString() })
+    let clicked = 0
+    const notYet = await checkin(claimableSession([detail([claimable()])]), {
+      browser: async () => { clicked += 1; return { status: 'claimed' } },
+    })
+    assert.equal(clicked, 0, '不该再点')
+    assert.equal(notYet.outcome, 'failed')
+    assert.match(notYet.message, /已经点过/)
+
+    // 回读发现其实签上了 → done
+    const signed = await checkin(claimableSession([detail([{ ...claimable(), daily_checkin: { ...claimable().daily_checkin, checked_in_today: true, continuous_days: 4 } }])]), {
+      browser: async () => { clicked += 1; return { status: 'claimed' } },
+    })
+    assert.equal(clicked, 0)
+    assert.equal(signed.outcome, 'done')
+    assert.equal(signed.streak, 4)
+  } finally {
+    if (dir === undefined) delete process.env.DOUBAO_WORK_CACHE
+    else process.env.DOUBAO_WORK_CACHE = dir
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('代签关掉（DOUBAO_CHECKIN_BROWSER=off）时不开浏览器', async () => {
+  const prev = process.env.DOUBAO_CHECKIN_BROWSER
+  process.env.DOUBAO_CHECKIN_BROWSER = 'off'
+  let called = false
+  try {
+    const result = await checkin(claimableSession(), { browser: async () => { called = true; return { status: 'claimed' } } })
+    assert.equal(called, false, '关了就不该开浏览器')
+    assert.equal(result.outcome, 'ineligible')
+    assert.match(result.message, /DOUBAO_CHECKIN_BROWSER/)
+  } finally {
+    if (prev === undefined) delete process.env.DOUBAO_CHECKIN_BROWSER
+    else process.env.DOUBAO_CHECKIN_BROWSER = prev
+  }
+})
+
+test('代签失败 / 页面上没卡片：如实上报，不谎报已签', async () => {
+  const dir = process.env.DOUBAO_WORK_CACHE
+  const temp = join(tmpdir(), `doubao-checkin-${process.pid}-c`)
+  process.env.DOUBAO_WORK_CACHE = temp
+  try {
+    const failed = await checkin(claimableSession(), { browser: async () => ({ status: 'failed', message: '打不开浏览器' }) })
+    assert.equal(failed.outcome, 'failed')
+    assert.match(failed.message, /打不开浏览器/)
+
+    // 点了没回执 → 回读仍未签 → failed（magpie 当天稍后再问，那时只回查）
+    const pending = await checkin(claimableSession([detail([claimable()]), detail([claimable()])]), {
+      browser: async (s, { reserve }) => { await reserve(); return { status: 'pending', message: '没等到回执' } },
+    })
+    assert.equal(pending.outcome, 'failed')
+
+    const noCardSession = claimableSession()
+    noCardSession.uid = 'u-claim-nocard'
+    const noCard = await checkin(noCardSession, { browser: async () => ({ status: 'inactive', message: '活动页上没有签到卡片' }) })
+    assert.equal(noCard.outcome, 'ineligible')
+    assert.match(noCard.message, /电脑版/)
+  } finally {
+    if (dir === undefined) delete process.env.DOUBAO_WORK_CACHE
+    else process.env.DOUBAO_WORK_CACHE = dir
+    rmSync(temp, { recursive: true, force: true })
+  }
 })
