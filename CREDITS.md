@@ -9,6 +9,11 @@
 | [@CGAdmin544](https://github.com/CGAdmin544) | 大 payload 的分级压缩、400 诊断落盘、风控冷却提前解除。诊断那部分尤其有用——之前 400 只能看到「参数错误」，完全不知道是哪部分撑大的 | [PR #11](https://github.com/miaocell/magpie-doubao-work-auth/pull/11) |
 | [@GuiXunTaiYi](https://github.com/GuiXunTaiYi) | 「`brief_list` 拿不到菜单时改为解析 SSR」这个方向，括号配对和多处 `modeSelectData` 的处理也参考了他的实现。Linux 支持那三条阻塞点也是他提的 | [PR #6](https://github.com/miaocell/magpie-doubao-work-auth/pull/6) · [#7](https://github.com/miaocell/magpie-doubao-work-auth/issues/7) |
 | [@MrUncleXiang](https://github.com/MrUncleXiang) | 工具回复被截断导致整轮 502 的诊断；他 PR 里兼容 Markdown 围栏和前后解释的 `extractToolJson` 已经合进主线 | [PR #5](https://github.com/miaocell/magpie-doubao-work-auth/pull/5) · [#4](https://github.com/miaocell/magpie-doubao-work-auth/issues/4) |
+<<<<<<< HEAD
+=======
+| [@MengBad](https://github.com/MengBad) | ACP 多 CLI 账号、账号隔离和串行切换实现 | [PR #43](https://github.com/miaocell/magpie-doubao-work-auth/pull/43) |
+| [@Subufan](https://github.com/Subufan) | 建连阶段（`session.ready` / `session.models`）被风控时也进冷却、开验证窗口（落到 next 时补了「冷却期内不续期」的守卫） | [PR #44](https://github.com/miaocell/magpie-doubao-work-auth/pull/44) |
+>>>>>>> f274b7f (建连阶段风控进冷却并开窗（PR #44 by @Subufan，落在 next）+ 冷却期内不续期守卫)
 
 ## 问题定位
 
