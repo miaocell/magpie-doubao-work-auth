@@ -33,7 +33,7 @@ import { normalizeQuota } from './lib/quota.mjs'
 import { ProviderError } from './lib/errors.mjs'
 import { icon } from './lib/icon.mjs'
 import { AcpClient, cliAvailable, permissionDecision } from './lib/acp.mjs'
-import { chatAcp, isAcpModel, acpModelId, acpSessionIds } from './lib/acp-chat.mjs'
+import { chatAcp, isAcpModel, acpModelId, acpSessionKey } from './lib/acp-chat.mjs'
 import { scanCliAccounts, importCliAccount, listVaultCliAccounts } from './lib/cli-vault.mjs'
 import { ensureProfile, envForProfile, profileRootFor } from './lib/acp-profile.mjs'
 import {
@@ -856,15 +856,10 @@ export default async function DoubaoPodPlugin(input = {}) {
                 sessions: acpSessions,
                 busyFork: useBusyFork,
                 toolProgress: true,
-                // 会话怎么复用见 lib/acp-chat.mjs 的 acpSessionIds：客户端给了会话标识就按它分，
-                // 没给就按「这段对话已经定了的前缀」算哈希，第一轮用首条 user 文本当种子键。
-                // 设 DOUBAO_ACP_SESSION_KEY=legacy 可以整体退回「目录 + 模型」的老行为。
-                // 外层再按 cliUid 分桶：sessionId 在 CLI 那边，不能跨账号复用。
-                keyOf: (cwd, model, control, messages) => {
-                  const ids = acpSessionIds(request, cwd, model, control, messages)
-                  const prefix = `${cliUid ?? 'default'}|`
-                  return { key: prefix + ids.key, seed: ids.seed ? prefix + ids.seed : '' }
-                },
+                // 会话怎么复用见 lib/acp-chat.mjs 的 acpSessionKey：客户端给了会话标识就按它分，
+                // 没给就按「这段对话的第一条用户消息」算哈希。设 DOUBAO_ACP_SESSION_KEY=legacy
+                // 可以退回「目录 + 模型」的老行为。外层再按 cliUid 分桶：sessionId 在 CLI 那边，不能跨账号复用。
+                keyOf: (cwd, model, control, messages) => `${cliUid ?? 'default'}|${acpSessionKey(request, cwd, model, control, messages)}`,
               }, request, init)
             }
             return chat(sessionFor(await getAuth()), request, init)

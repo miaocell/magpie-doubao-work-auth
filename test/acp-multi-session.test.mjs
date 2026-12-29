@@ -7,7 +7,6 @@ import { AcpClient } from '../lib/acp.mjs'
 import {
   chatAcp,
   acpSessionKey,
-  acpSessionIds,
   firstUserHash,
   isSessionBusy,
   formatToolProgress,
@@ -30,7 +29,7 @@ async function drain(response) {
   return out
 }
 
-test('缺会话头时按前缀分桶：同一段对话接得上，两段对话分开', () => {
+test('缺会话头时按第一条用户消息分桶：同一段对话每轮同键，不同对话不同键', () => {
   const req = new Request('https://example.com', { method: 'POST' })
   const firstTurn = [{ role: 'user', content: '<system-reminder>a</system-reminder>\nTask A' }]
   const secondTurn = [
@@ -38,10 +37,12 @@ test('缺会话头时按前缀分桶：同一段对话接得上，两段对话�
     { role: 'assistant', content: 'ok' },
     { role: 'user', content: 'follow up' },
   ]
-  const secondTurnAgain = [
+  const thirdTurn = [
     { role: 'user', content: '<system-reminder>c</system-reminder>\nTask A' },
     { role: 'assistant', content: 'ok' },
     { role: 'user', content: 'another follow up' },
+    { role: 'assistant', content: 'ok2' },
+    { role: 'user', content: '再问一句' },
   ]
   const otherConversation = [
     { role: 'user', content: 'Task B' },
@@ -49,32 +50,33 @@ test('缺会话头时按前缀分桶：同一段对话接得上，两段对话�
     { role: 'user', content: '接着 B' },
   ]
 
-  // 只发一条消息：判不出对话边界，退回「目录 + 模型」，但会把种子键带出来
-  const only = acpSessionIds(req, '/dir', 'acp-x', undefined, firstTurn)
-  assert.equal(only.key, '/dir|acp-x')
-  assert.match(only.seed, /^s:/)
+  // 第一轮也要按对话分：退回「目录 + 模型」会让所有对话的第一轮撞进同一条会话（真机验出来的）
+  const t1 = acpSessionKey(req, '/dir', 'acp-x', undefined, firstTurn)
+  assert.match(t1, /^s:/)
+  assert.notEqual(t1, '/dir|acp-x')
 
-  // 同一段对话的第二轮、第三轮（提醒内容变了）→ 同一个前缀键
-  const t2 = acpSessionIds(req, '/dir', 'acp-x', undefined, secondTurn)
-  const t3 = acpSessionIds(req, '/dir', 'acp-x', undefined, secondTurnAgain)
-  assert.match(t2.key, /^p:/)
-  assert.equal(t2.key, t3.key, '提醒每轮都在变，剥掉之后键必须一样（#46 就是这么炸的）')
-  // 种子来自第一条 user 消息，跨轮不变，第二轮靠它接回第一轮那条会话
-  assert.equal(t2.seed, only.seed)
+  // 同一段对话的第二、第三轮：第一条消息没变，键必须一样（提醒内容每轮都在变，剥掉之后仍一样）
+  const t2 = acpSessionKey(req, '/dir', 'acp-x', undefined, secondTurn)
+  const t3 = acpSessionKey(req, '/dir', 'acp-x', undefined, thirdTurn)
+  assert.equal(t2, t1, '第二轮要接回第一轮那条会话')
+  assert.equal(t3, t1, '第三轮同理')
 
-  // 另一段对话：前缀不同 → 不同键、不同种子
-  const other = acpSessionIds(req, '/dir', 'acp-x', undefined, otherConversation)
-  assert.notEqual(other.key, t2.key)
-  assert.notEqual(other.seed, t2.seed)
+  // 另一段对话：第一条消息不同 → 不同键
+  assert.notEqual(acpSessionKey(req, '/dir', 'acp-x', undefined, otherConversation), t1)
+
+  // 没有 user 文本时才退回「目录 + 模型」
+  assert.equal(acpSessionKey(req, '/dir', 'acp-x', undefined, [{ role: 'system', content: 'x' }]), '/dir|acp-x')
 
   // DOUBAO_ACP_SESSION_KEY=legacy 整体退回老行为
-  const legacy = acpSessionIds(req, '/dir', 'acp-x', undefined, secondTurn, { legacy: true })
-  assert.equal(legacy.key, '/dir|acp-x')
-  assert.equal(legacy.seed, '')
+  assert.equal(acpSessionKey(req, '/dir', 'acp-x', undefined, secondTurn, { legacy: true }), '/dir|acp-x')
 
   // 显式会话头永远优先，不参与哈希
   const withHead = new Request('https://example.com', { method: 'POST', headers: { 'x-magpie-session': 'conv-1' } })
-  assert.equal(acpSessionIds(withHead, '/dir', 'acp-x', undefined, secondTurn).key, 'session:conv-1|acp-x')
+  assert.equal(acpSessionKey(withHead, '/dir', 'acp-x', undefined, secondTurn), 'session:conv-1|acp-x')
+
+  // 子代理单独分桶，不会跟主对话混
+  const subAgent = new Request('https://example.com', { method: 'POST', headers: { 'x-magpie-subagent': 'sub-1' } })
+  assert.notEqual(acpSessionKey(subAgent, '/dir', 'acp-x', undefined, secondTurn), t1)
 })
 
 test('isSessionBusy 识别 -32901 与 session is busy', () => {

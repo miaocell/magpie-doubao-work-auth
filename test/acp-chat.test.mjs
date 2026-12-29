@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { AcpClient } from '../lib/acp.mjs'
 import {
   chatAcp, isAcpModel, acpModelId, rawModelId, lastUserText, workDirOf,
-  stripReminders, acpSessionKey, acpSessionIds, workDirInMessages, sessionControlOf, normalizeEffort,
+  stripReminders, acpSessionKey, workDirInMessages, sessionControlOf, normalizeEffort,
 } from '../lib/acp-chat.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -617,11 +617,11 @@ test('DOUBAO_ACP_RAW_DUMP：设了才把原文落盘，认不出的包装能一�
   }
 })
 
-test('会话键按前缀分：第二轮靠种子接回第一轮那条 ACP 会话，另一段对话另开（#52）', async () => {
+test('会话键按第一条用户消息分：三轮同一条 ACP 会话，另一段对话另开（#52）', async () => {
   const client = makeClient()
   const sessions = makeSessions()
-  // 模拟 index.mjs 里的 keyOf：返回 { key, seed }，seed 会真的被 put 进会话表
-  const keyOf = (cwd, model, control, messages) => acpSessionIds(new Request('https://example.com'), cwd, model, control, messages)
+  // 模拟 index.mjs 里的 keyOf
+  const keyOf = (cwd, model, control, messages) => acpSessionKey(new Request('https://example.com'), cwd, model, control, messages)
   const ask = async (messages) => {
     const res = await chatAcp({ client, sessions, keyOf }, new Request('https://www.doubao.com/v1/chat/completions', {
       method: 'POST',
