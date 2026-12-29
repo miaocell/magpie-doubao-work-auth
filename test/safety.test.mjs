@@ -63,7 +63,7 @@ const task = (overrides = {}) => ({
 
 test('签到全程只读，不发任何写请求', async () => {
   const session = fakeSession([task()])
-  const result = await checkin(session)
+  const result = await checkin(session, { browser: async () => ({ status: 'inactive', message: 'test' }) })
   assert.ok(['ineligible', 'inactive', 'done'].includes(result.outcome))
   assert.deepEqual(session.writes, [], '签到不应发出写请求')
 })
@@ -85,8 +85,9 @@ test('没有签到活动时只读', async () => {
 
 test('多次调用都不发写请求', async () => {
   const session = fakeSession([task()])
-  await checkin(session)
-  await checkin(session)
-  await checkin(session)
+  const browser = async () => ({ status: 'inactive', message: 'test' })
+  await checkin(session, { browser })
+  await checkin(session, { browser })
+  await checkin(session, { browser })
   assert.deepEqual(session.writes, [], '重复调用也不该产生写请求')
 })

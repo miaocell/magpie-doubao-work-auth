@@ -55,15 +55,20 @@ test('读到未签到状态与奖励', () => {
   assert.equal(state.group, CAMPAIGN_SCENE)
 })
 
-test('task_status 1 判定为不可领', () => {
-  const state = readCheckin(detail([signin({ })].map((t) => ({ ...t, task_status: 1 }))))
+test('task_status 0 判定为不可领', () => {
+  const state = readCheckin(detail([signin()].map((t) => ({ ...t, task_status: 0 }))))
   assert.equal(state.claimable, false)
-  assert.equal(state.status, 1)
+  assert.equal(state.status, 0)
 })
 
-test('task_status 2 才可领', () => {
-  const state = readCheckin(detail([signin()].map((t) => ({ ...t, task_status: 2 }))))
-  assert.equal(state.claimable, true)
+test('task_status 1 或 2 均判定为可领（交由活动页卡片确认）', () => {
+  const status1 = readCheckin(detail([signin()].map((t) => ({ ...t, task_status: 1 }))))
+  assert.equal(status1.claimable, true)
+  assert.equal(status1.status, 1)
+
+  const status2 = readCheckin(detail([signin()].map((t) => ({ ...t, task_status: 2 }))))
+  assert.equal(status2.claimable, true)
+  assert.equal(status2.status, 2)
 })
 
 test('读到已签到状态', () => {
@@ -145,7 +150,7 @@ test('campaign not found 判定为未投放，不是故障', async () => {
 })
 
 test('不可领时说明原因，不发写请求', async () => {
-  const session = fakeSession()
+  const session = fakeSession({ detailPayload: { data: { tasks: [{ ...signin(), task_status: 0 }] } } })
   const result = await checkin(session)
   assert.equal(result.outcome, 'ineligible')
   assert.match(result.message, /没被投放/)

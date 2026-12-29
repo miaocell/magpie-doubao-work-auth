@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import {
-  browserCheckinEnabled, decideCard, desktopUserAgent, readCheckinReceipt, mouseTrail, EXPLORE_URL, CARD_SELECTOR,
+  browserCheckinEnabled, decideCard, desktopUserAgent, readCheckinReceipt, mouseTrail, toCdpCookies, EXPLORE_URL, CARD_SELECTOR,
 } from '../lib/checkin-browser.mjs'
 import { localDay, readDayRecord, writeDayRecord, checkinRecordPath } from '../lib/checkin.mjs'
 
@@ -90,4 +90,29 @@ test('拟人鼠标轨迹：终点精确落在按钮中心，中间点带摆动�
   assert.equal(mouseTrail(from, to, 2).length, 2)
   assert.equal(mouseTrail(from, to, 999).length, 20)
   assert.equal(mouseTrail(from, to, 0).length, 8)
+})
+
+test('toCdpCookies：保留 doubao.com 域继承，过滤空值与过期 Cookie', () => {
+  const nowSec = 1_800_000_000
+  const result = toCdpCookies([
+    { name: 'sessionid', value: 'sid', domain: 'doubao.com', path: '/', expires: nowSec + 3600, secure: false, httpOnly: true },
+    { name: 's_v_web_id', value: 'web', domain: 'www.doubao.com', path: '/', expires: 0, secure: false, httpOnly: false },
+    { name: 'accounts_only', value: 'acc', domain: 'accounts.doubao.com', path: '/', expires: nowSec + 60, secure: true, httpOnly: true },
+    { name: 'dotted', value: 'd', domain: '.doubao.com', path: '/', expires: 0, secure: true, httpOnly: false },
+    { name: 'expired_epoch', value: 'old', domain: 'doubao.com', path: '/', expires: -1, secure: false, httpOnly: false },
+    { name: 'empty_val', value: '', domain: 'doubao.com', path: '/', expires: nowSec + 3600, secure: false, httpOnly: false },
+    { name: 'no_domain', value: 'nd', domain: '', path: '/', expires: 0, secure: true, httpOnly: false },
+  ], nowSec)
+
+  assert.equal(result.length, 5)
+  assert.deepEqual(result[0], {
+    name: 'sessionid', value: 'sid', domain: '.doubao.com', path: '/', expires: nowSec + 3600, secure: false, httpOnly: true,
+  })
+  assert.deepEqual(result[1], {
+    name: 's_v_web_id', value: 'web', domain: 'www.doubao.com', path: '/', secure: false, httpOnly: false,
+  })
+  assert.equal(result[2].domain, 'accounts.doubao.com')
+  assert.equal(result[3].domain, '.doubao.com')
+  assert.equal(result[4].url, 'https://www.doubao.com/')
+  assert.equal('domain' in result[4], false)
 })
