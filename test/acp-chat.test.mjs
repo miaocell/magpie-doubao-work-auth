@@ -862,3 +862,82 @@ test('DOUBAO_ACP_HARD_MS 覆盖总时长上限（0 = 不限时）', async () => 
   }
   assert.deepEqual(seen, [10 * 60 * 1000, 1_800_000, 0], '默认 10 分钟；环境变量按毫秒覆盖；0 表示不限时')
 })
+
+test('ACP 静默期间按周期推心跳 reasoning_content，正文不掺水', async () => {
+  const listeners = new Set()
+  const fakeClient = {
+    ensureStarted: async () => {},
+    newSession: async () => ({ sessionId: 's-heart' }),
+    loadSession: async () => ({}),
+    modelsForSession: () => [],
+    setSessionConfigOption: async () => {},
+    onUpdate: (fn) => { listeners.add(fn); return () => listeners.delete(fn) },
+    onActivity: () => () => {},
+    prompt: async (sid) => {
+      await new Promise((resolve) => setTimeout(resolve, 140))
+      for (const fn of listeners) {
+        fn({ sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { text: '完成' } } })
+      }
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      return { stopReason: 'end_turn' }
+    },
+    stop: () => {},
+  }
+  const sessions = { async get() { return undefined }, async put() {} }
+  const res = await chatAcp(
+    { client: fakeClient, sessions, keyOf: () => 'k', heartbeatMs: 30, idleMs: 5000, hardMs: 5000 },
+    new Request('https://www.doubao.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-magpie-work-dir': WORKDIR },
+      body: JSON.stringify({ model: 'acp-x', messages: [{ role: 'user', content: '干点活' }] }),
+    }),
+  )
+  assert.equal(res.status, 200)
+  const events = await drain(res)
+  const heartbeatLines = events
+    .filter((e) => e && typeof e === 'object')
+    .map((e) => e.choices?.[0]?.delta?.reasoning_content ?? '')
+    .filter((text) => text.includes('仍在执行'))
+  assert.ok(heartbeatLines.length >= 2, `静默 140ms 应至少推 2 次心跳：${JSON.stringify(heartbeatLines)}`)
+  assert.match(heartbeatLines[0], /^\[豆包 CLI 仍在执行…已等待 \d+s\]/)
+  const content = events
+    .filter((e) => e && typeof e === 'object')
+    .map((e) => e.choices?.[0]?.delta?.content ?? '')
+    .join('')
+  assert.equal(content, '完成', '心跳只能进 reasoning_content，不能污染正文')
+})
+
+test('DOUBAO_ACP_HEARTBEAT_MS=0 可关闭心跳', async () => {
+  const fakeClient = {
+    ensureStarted: async () => {},
+    newSession: async () => ({ sessionId: 's-hb-off' }),
+    loadSession: async () => ({}),
+    modelsForSession: () => [],
+    setSessionConfigOption: async () => {},
+    onUpdate: () => () => {},
+    onActivity: () => () => {},
+    prompt: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      return { stopReason: 'end_turn' }
+    },
+    stop: () => {},
+  }
+  const sessions = { async get() { return undefined }, async put() {} }
+  const prev = process.env.DOUBAO_ACP_HEARTBEAT_MS
+  try {
+    process.env.DOUBAO_ACP_HEARTBEAT_MS = '0'
+    const res = await chatAcp(
+      { client: fakeClient, sessions, keyOf: () => 'k', idleMs: 5000, hardMs: 5000 },
+      new Request('https://www.doubao.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-magpie-work-dir': WORKDIR },
+        body: JSON.stringify({ model: 'acp-x', messages: [{ role: 'user', content: '干点活' }] }),
+      }),
+    )
+    const events = await drain(res)
+    assert.equal(events.some((e) => e?.choices?.[0]?.delta?.reasoning_content?.includes('仍在执行')), false)
+  } finally {
+    if (prev === undefined) delete process.env.DOUBAO_ACP_HEARTBEAT_MS
+    else process.env.DOUBAO_ACP_HEARTBEAT_MS = prev
+  }
+})
