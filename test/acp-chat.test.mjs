@@ -659,3 +659,79 @@ test('会话键按第一条用户消息分：三轮同一条 ACP 会话，另一
     delete process.env.FAKE_ACP_MODE
   }
 })
+
+test('硬超时先发 session/cancel，错误里带最后一条工具进度（#62）', async () => {
+  let seq = 0
+  const map = new Map()
+  const sessions = { async get(k) { return map.get(k) }, async put(k, v) { map.set(k, v) } }
+  const cancelled = []
+  const listeners = new Set()
+  const fakeClient = {
+    ensureStarted: async () => {},
+    newSession: async () => ({ sessionId: `s-${++seq}` }),
+    loadSession: async () => ({}),
+    modelsForSession: () => [],
+    setSessionConfigOption: async () => {},
+    onUpdate: (fn) => { listeners.add(fn); return () => listeners.delete(fn) },
+    onActivity: () => () => {},
+    prompt: async (sid) => {
+      for (const fn of listeners) {
+        fn({ sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'read', title: '读取 acp-test.txt', status: 'in_progress' } })
+      }
+      const { ProviderError } = await import('../lib/errors.mjs')
+      throw new ProviderError('豆包 CLI 在 1 秒内没有完成 session/prompt。', 504, 'acp_timeout')
+    },
+    cancel: (sid) => { cancelled.push(sid) },
+    stop: () => {},
+  }
+  const res = await chatAcp({ client: fakeClient, sessions, toolProgress: true, keyOf: () => 'k' }, new Request('https://www.doubao.com/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-magpie-work-dir': WORKDIR },
+    body: JSON.stringify({ model: 'acp-x', messages: [{ role: 'user', content: '读个文件' }] }),
+  }))
+  const events = await drain(res)
+  assert.deepEqual(cancelled, ['s-1'], '超时后要给 CLI 发 session/cancel，不然它还在后台接着跑')
+  const frame = events.find((e) => e && e.error)
+  assert.ok(frame, `流里该有一个 error 帧：${JSON.stringify(events).slice(0, 400)}`)
+  assert.equal(frame.error.code, 'acp_timeout')
+  assert.match(frame.error.message, /最后一条工具进度/, `超时报错里要带上最后一条工具进度：${frame.error.message}`)
+  assert.match(frame.error.message, /读取 acp-test\.txt/)
+})
+
+test('DOUBAO_ACP_HARD_MS 覆盖总时长上限（0 = 不限时）', async () => {
+  const seen = []
+  const map = new Map()
+  const sessions = { async get(k) { return map.get(k) }, async put(k, v) { map.set(k, v) } }
+  const fakeClient = {
+    ensureStarted: async () => {},
+    newSession: async () => ({ sessionId: 's-1' }),
+    loadSession: async () => ({}),
+    modelsForSession: () => [],
+    setSessionConfigOption: async () => {},
+    onUpdate: () => () => {},
+    onActivity: () => () => {},
+    prompt: async (_sid, _text, hardMs) => { seen.push(hardMs); return { stopReason: 'end_turn' } },
+    stop: () => {},
+  }
+  const ask = async () => {
+    const res = await chatAcp({ client: fakeClient, sessions, keyOf: () => 'k' }, new Request('https://www.doubao.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-magpie-work-dir': WORKDIR },
+      body: JSON.stringify({ model: 'acp-x', messages: [{ role: 'user', content: '你好' }] }),
+    }))
+    await drain(res)
+  }
+  const prev = process.env.DOUBAO_ACP_HARD_MS
+  try {
+    delete process.env.DOUBAO_ACP_HARD_MS
+    await ask()
+    process.env.DOUBAO_ACP_HARD_MS = '1800000'
+    await ask()
+    process.env.DOUBAO_ACP_HARD_MS = '0'
+    await ask()
+  } finally {
+    if (prev === undefined) delete process.env.DOUBAO_ACP_HARD_MS
+    else process.env.DOUBAO_ACP_HARD_MS = prev
+  }
+  assert.deepEqual(seen, [10 * 60 * 1000, 1_800_000, 0], '默认 10 分钟；环境变量按毫秒覆盖；0 表示不限时')
+})
