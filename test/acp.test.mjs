@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { readFile, writeFile, rm } from 'node:fs/promises'
+import { readFile, writeFile, rm, mkdtemp } from 'node:fs/promises'
 import { AcpClient, translateAcpError, allowPermission, denyPermission, cliAvailable } from '../lib/acp.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -262,5 +262,51 @@ test('onActivity：服务端请求也算「还在动」（issue #36）', async (
     c.stop()
     c._restoreEnv()
     await rm(file, { force: true })
+  }
+})
+
+test('loadSession：本进程已打开的会话换目录再用要拒绝（alreadyOpen 不能绕过 cwd 校验）', async () => {
+  const dirA = await mkdtemp(join(tmpdir(), 'acp-cwd-a-'))
+  const dirB = await mkdtemp(join(tmpdir(), 'acp-cwd-b-'))
+  const c = client()
+  try {
+    const created = await c.newSession(dirA)
+    // 同目录、路径写法不同（结尾斜杠）也算同一目录
+    const same = await c.loadSession(created.sessionId, `${dirA}/`)
+    assert.equal(same.alreadyOpen, true)
+
+    await assert.rejects(
+      () => c.loadSession(created.sessionId, dirB),
+      (error) => {
+        assert.equal(error.code, 'acp_session_cwd_mismatch')
+        assert.equal(error.status, 409)
+        return true
+      },
+    )
+  } finally {
+    c.stop()
+    c._restoreEnv()
+    await rm(dirA, { recursive: true, force: true })
+    await rm(dirB, { recursive: true, force: true })
+  }
+})
+
+test('loadSession：跨进程 load 别的目录建的会话会被 CLI 拒绝（假 agent 照真实 CLI 行为）', async () => {
+  const dirA = await mkdtemp(join(tmpdir(), 'acp-cwd-a-'))
+  const dirB = await mkdtemp(join(tmpdir(), 'acp-cwd-b-'))
+  const c = client()
+  try {
+    const created = await c.newSession(dirA)
+    // 清掉进程内记录模拟「重启后 load 旧会话」：CLI 自己按创建目录拒绝
+    c.openSessions.delete(created.sessionId)
+    await assert.rejects(
+      () => c.loadSession(created.sessionId, dirB),
+      (error) => /different working directory/i.test(error.message),
+    )
+  } finally {
+    c.stop()
+    c._restoreEnv()
+    await rm(dirA, { recursive: true, force: true })
+    await rm(dirB, { recursive: true, force: true })
   }
 })

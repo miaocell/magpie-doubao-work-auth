@@ -110,9 +110,16 @@ stdin.on('data', async (chunk) => {
       newSessionSeq += 1
       const sessionId = `fake-session-${newSessionSeq}`
       openedSessions.add(sessionId)
-      if (!sessions.has(sessionId)) {
-        sessions.set(sessionId, { model: 'person-deepseek-v4-flash', effort: 'high', cwd: params?.cwd ?? '', title: `新会话 ${newSessionSeq}`, updatedAt: new Date().toISOString() })
-      }
+      // 会话的工作目录以创建时传入的 cwd 为准（即使是预置的 fake-session-1，
+      // 被 session/new 建出来时也记成这次的目录，才能按真实 CLI 拒绝跨目录 load）
+      const previous = sessions.get(sessionId)
+      sessions.set(sessionId, {
+        model: previous?.model ?? 'person-deepseek-v4-flash',
+        effort: previous?.effort ?? 'high',
+        cwd: params?.cwd ?? '',
+        title: `新会话 ${newSessionSeq}`,
+        updatedAt: new Date().toISOString(),
+      })
       send({
         jsonrpc: '2.0', id,
         result: {
@@ -133,6 +140,13 @@ stdin.on('data', async (chunk) => {
       // 假 agent 也得照做，否则测不出「旧会话失效就新建」这条路径。
       if (!sessions.has(params?.sessionId)) {
         send({ jsonrpc: '2.0', id, error: { code: -32901, message: 'Session not found' } })
+        continue
+      }
+      // 真实 CLI：会话属于它创建时的工作目录，换个目录 load 会拒绝
+      // （Invalid params: The session belongs to a different working directory.）
+      const located = sessions.get(params.sessionId)
+      if (located.cwd && params?.cwd && located.cwd !== params.cwd) {
+        send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: The session belongs to a different working directory.' } })
         continue
       }
       // 真实 CLI：本进程里已经打开的会话再 load 会回 busy（实测，

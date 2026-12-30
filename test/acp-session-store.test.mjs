@@ -11,11 +11,12 @@ test('acp 会话表落盘：新实例（重启）能读回上次记的会话 id�
   try {
     const first = createAcpSessionStore(file)
     await first.put('uid-a|session:s1|acp-x', { acpSessionId: 'fake-session-1' })
-    await first.put('uid-a|/dir|acp-y', { acpSessionId: 'fake-session-2' })
+    await first.put('uid-a|/dir|acp-y', { acpSessionId: 'fake-session-2', cwd: '/dir' })
 
     const second = createAcpSessionStore(file)
     assert.equal((await second.get('uid-a|session:s1|acp-x'))?.acpSessionId, 'fake-session-1')
     assert.equal((await second.get('uid-a|/dir|acp-y'))?.acpSessionId, 'fake-session-2')
+    assert.equal((await second.get('uid-a|/dir|acp-y'))?.cwd, '/dir', '工作目录要随会话表一起落盘')
     assert.equal(await second.get('没记过的键'), undefined)
   } finally {
     await rm(dir, { recursive: true, force: true })
