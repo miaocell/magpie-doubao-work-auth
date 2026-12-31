@@ -12,7 +12,7 @@
   <header class="head">
     <div>
       <h1>豆包工作</h1>
-      <p class="sub">3 个账号 · 21 个模型 · 网页与本机 CLI 两条通道</p>
+      <p class="sub" id="head-sub">正在读取…</p>
     </div>
     <div class="head-r">
       <span class="stamp" id="stamp" role="status" aria-live="polite">14:20 更新</span>
@@ -29,23 +29,23 @@
   <section class="totals dim-data" aria-label="总览">
     <div class="cell lead">
       <span class="k">合计剩余</span>
-      <span class="v">5,830</span>
-      <span class="s">另有赠送 640，明天到期</span>
+      <span class="v" id="t-left">—</span>
+      <span class="s" id="t-left-sub">正在读取</span>
     </div>
     <div class="cell">
-      <span class="k">今日消耗</span>
-      <span class="v">840</span>
-      <span class="s">148 次请求 · 平均 5.7</span>
+      <span class="k">今日请求</span>
+      <span class="v" id="t-today">—</span>
+      <span class="s" id="t-today-sub">本进程内的请求</span>
     </div>
     <div class="cell">
-      <span class="k">首字延迟 p50</span>
-      <span class="v">3.1<span class="u">s</span></span>
-      <span class="s">p90 8.4s · 最长 21.7s</span>
+      <span class="k">首字延迟中位</span>
+      <span class="v"><span id="t-lat">—</span><span class="u">s</span></span>
+      <span class="s" id="t-lat-sub">还没有测到首字</span>
     </div>
     <div class="cell">
       <span class="k">今日签到</span>
-      <span class="v"><span class="tick" aria-hidden="true">✓</span>已签</span>
-      <span class="s">连续 7 天 · 09:12 代签</span>
+      <span class="v"><span class="tick" aria-hidden="true">✓</span><span id="t-checkin">—</span></span>
+      <span class="s" id="t-checkin-sub">账号没报签到状态</span>
     </div>
   </section>
 
@@ -55,20 +55,20 @@
       <section class="card accounts dim-data" aria-labelledby="h-acc">
         <div class="card-head">
           <h2 id="h-acc">账号</h2>
-          <span class="count">3</span>
+          <span class="count" id="acc-count">0</span>
           <span class="hint">按可撑天数排</span>
         </div>
         <div id="account-rows" class="acc-rows"></div>
-        <p class="foot">「可撑」按今天的扣分速度推的，只作参考；赠送额度单独算，到期作废。曲线是最近 12 天每天的消耗。</p>
+        <p class="foot">「可撑」按今天的扣分速度推的，只作参考；赠送额度单独算，到期作废。</p>
       </section>
 
       <section class="card requests dim-data" aria-labelledby="h-req">
         <div class="card-head">
           <h2 id="h-req">最近请求</h2>
-          <span class="count">10</span>
+          <span class="count" id="req-count">0</span>
           <span class="hint">按时间倒序</span>
         </div>
-        <div class="table" role="table" aria-label="最近请求">
+        <div class="table" id="req-table" role="table" aria-label="最近请求">
           <div role="rowgroup">
             <div class="tr th" role="row">
               <span role="columnheader">时刻</span>
@@ -82,7 +82,7 @@
           </div>
           <div id="request-rows" role="rowgroup"></div>
         </div>
-        <p class="foot">扣分按调用前后余额差值算，四舍五入到整数；只留本进程最近 100 条。</p>
+        <p class="foot" id="req-foot">只留本进程最近 100 条。</p>
       </section>
 
     </main>
@@ -91,10 +91,10 @@
       <section class="card" aria-labelledby="h-today">
         <div class="card-head"><h2 id="h-today">今日</h2></div>
         <dl class="kv">
-          <div><dt>请求</dt><dd>148</dd></div>
-          <div><dt>成功</dt><dd>145</dd></div>
-          <div><dt>限流 429</dt><dd>3</dd></div>
-          <div><dt>失败</dt><dd>0</dd></div>
+          <div><dt>请求</dt><dd id="d-req">—</dd></div>
+          <div><dt>成功</dt><dd id="d-ok">—</dd></div>
+          <div><dt>异常</dt><dd id="d-err">—</dd></div>
+          <div><dt>数据</dt><dd id="d-scope" class="dim">本进程</dd></div>
         </dl>
       </section>
 

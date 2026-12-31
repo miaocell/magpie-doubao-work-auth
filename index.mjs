@@ -22,6 +22,10 @@ import { importDesktop } from './lib/desktop.mjs'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { cacheRoot } from './lib/paths.mjs'
+import { fileURLToPath } from 'node:url'
+import { ledger } from './lib/ledger.mjs'
+import { buildSnapshot, summarizeWindows } from './lib/overview.mjs'
+import { startOverviewServer } from './lib/overview-server.mjs'
 import { loginMethodAllowed } from './lib/login-methods.mjs'
 import { createAcpSessionStore } from './lib/acp-session-store.mjs'
 import { cookiesFromHeader, clientInfoFromCookies } from './lib/cookie-import.mjs'
@@ -33,7 +37,7 @@ import { normalizeQuota } from './lib/quota.mjs'
 import { ProviderError } from './lib/errors.mjs'
 import { icon } from './lib/icon.mjs'
 import { AcpClient, cliAvailable, permissionDecision } from './lib/acp.mjs'
-import { chatAcp, isAcpModel, acpModelId, acpSessionKey } from './lib/acp-chat.mjs'
+import { chatAcp, isAcpModel, acpModelId, acpSessionKey, DEFAULT_IDLE_MS, DEFAULT_HARD_MS } from './lib/acp-chat.mjs'
 import { scanCliAccounts, importCliAccount, listVaultCliAccounts } from './lib/cli-vault.mjs'
 import { ensureProfile, envForProfile, profileRootFor } from './lib/acp-profile.mjs'
 import {
@@ -41,6 +45,15 @@ import {
 } from './lib/cli-install.mjs'
 
 export const PROVIDER = 'doubao'
+
+// ---------------------------------------------------------------- 概览页
+// 页面文件在 page/ 下，由插件自己起的 127.0.0.1 小服务端出去；magpie.page 里的
+// entry.html 只负责把窗口的 frame 导航过来（那个沙箱 connect-src 是 'none'，
+// 页面自己连不了自己的接口）。
+const OVERVIEW_PAGE_DIR = fileURLToPath(new URL('./page/', import.meta.url))
+let overviewServer = null
+let overviewStarting = null
+
 
 // ---------------------------------------------------------------- ACP（本地 CLI）
 // 网页反代那条路的模型跑在服务端沙箱里，读不到本机文件（issue #21/#28/#29）。
@@ -411,6 +424,9 @@ export default async function DoubaoPodPlugin(input = {}) {
     try { input?.client?.app?.log?.({ body: { service: 'doubao-work', level, message } }) } catch { /* 忽略 */ }
   }
 
+  // 插件一加载就把概览页的服务挂起来（失败只记日志，不影响对话）
+  ensureOverviewServer().catch(() => {})
+
   /** 账号 → 会话。按 uid 缓存，一个进程内复用 Cookie。 */
   const sessions = new Map()
 
@@ -421,6 +437,68 @@ export default async function DoubaoPodPlugin(input = {}) {
    * session/load 捞回来，所以 magpie 重启后旧对话还能接上（issue #29 的追问）。
    */
   const acpSessions = createAcpSessionStore(join(cacheRoot(), 'acp-sessions.json'))
+
+  /**
+   * 概览页要的一份快照。
+   *
+   * 只读手上已有的东西：账号列表（保管库）、额度缓存（usage() 那套 30 秒缓存）、
+   * 请求流水（lib/ledger.mjs）、ACP 会话表。不主动打上游——页面自己也不会凭白
+   * 让后台多出四个请求。
+   */
+  async function overviewSnapshot() {
+    const rows = []
+    try {
+      for (const account of await listAccounts()) {
+        const session = sessions.get(account.uid)
+        const usage = session?.usageCache?.value
+        const quota = usage ? summarizeWindows(usage.windows) : null
+        const feishu = String(account.profile ?? '').startsWith('feishu')
+        rows.push({
+          uid: account.uid,
+          name: account.name || account.uid,
+          channel: feishu ? 'feishu' : 'web',
+          ...(quota ? { quota } : {}),
+        })
+      }
+    } catch (error) {
+      log('warn', `概览页读账号失败：${error?.message || error}`)
+    }
+    try {
+      for (const cli of await listVaultCliAccounts()) {
+        rows.push({ uid: cli.uid || cli.cliUid || 'cli', name: `本机 CLI${cli.uid ? ` ${String(cli.uid).slice(0, 6)}` : ''}`, channel: 'cli' })
+      }
+    } catch { /* 没有 CLI 账号就是没有 */ }
+
+    return buildSnapshot({
+      accounts: rows,
+      requests: ledger.list(),
+      acp: {
+        sessions: acpSessions._map?.size ?? null,
+        idleMs: DEFAULT_IDLE_MS,
+        hardMs: DEFAULT_HARD_MS,
+        fallback: /^(1|true|yes|on)$/i.test(String(process.env.DOUBAO_ACP_PRINT_FALLBACK ?? '').trim()),
+      },
+    })
+  }
+
+  /** 起概览页服务；同一个进程只起一次（重复调用拿到同一个 promise）。 */
+  function ensureOverviewServer() {
+    if (overviewServer) return overviewServer
+    if (!overviewStarting) {
+      const port = Number(process.env.DOUBAO_OVERVIEW_PORT || 3477)
+      overviewStarting = startOverviewServer({ port, pageDir: OVERVIEW_PAGE_DIR, snapshot: overviewSnapshot })
+        .then((server) => {
+          overviewServer = server
+          log('info', `概览页在 ${server.url}`)
+          return server
+        })
+        .catch((error) => {
+          log('warn', `概览页服务起不来（端口 ${port}）：${error?.message || error}`)
+          return null
+        })
+    }
+    return overviewStarting
+  }
 
   function bindingOf(auth) {
     if (auth?.type !== 'api' || typeof auth.key !== 'string') {

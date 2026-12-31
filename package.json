@@ -9,7 +9,8 @@
     "lib",
     "README.md",
     "LICENSE",
-    "NOTICE.md"
+    "NOTICE.md",
+    "page"
   ],
   "keywords": [
     "magpie",
@@ -35,6 +36,18 @@
     "summary": {
       "en": "Doubao Work subscription as magpie models. Sign in by pasting a cookie, from a local browser, or from the desktop client; every model in the account's menu becomes available, with real quota and daily check-in.",
       "zh": "把豆包工作订阅变成 magpie 的模型。粘贴 Cookie、读本机浏览器或读桌面客户端都能登录，账号模型菜单里的全部模型（豆包 / DeepSeek / Kimi / GLM 等）都能用，并汇报真实积分与每日签到。"
+    },
+    "page": {
+      "title": "豆包工作",
+      "titles": {
+        "zh": "豆包工作",
+        "en": "Doubao Work"
+      },
+      "file": "page/entry.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3477
+      }
     }
   }
 }

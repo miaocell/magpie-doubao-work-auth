@@ -242,3 +242,24 @@ body.refreshing .dim-data { opacity: .45; }
 @media (prefers-reduced-motion: reduce) {
   * { transition-duration: .001s !important; }
 }
+
+/* 空态：第一个请求还没来、或者账号没登录时的一句话 */
+.empty {
+  margin: 0;
+  padding: 14px 12px 16px;
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.empty.small { padding: 8px 12px 10px; font-size: 11px; color: var(--faint); }
+.sparkwrap.empty { opacity: 0; }
+.acc.tight .left b { font-variant-numeric: tabular-nums; }
+.tick + #t-checkin { margin-left: 2px; }
+
+/* 没有 12 天曲线时，别留一条空列 */
+.acc.no-spark { grid-template-columns: 24px minmax(0, 1fr) 92px 74px; }
+.acc.no-spark .sparkwrap { display: none; }
+
+/* 没有扣分数据时收起那一列（表头和数据一起收） */
+.table.no-cost .tr { grid-template-columns: 42px minmax(0, 1fr) 54px 52px 48px 48px; }
+.table.no-cost .tr > :nth-child(4) { display: none; }
