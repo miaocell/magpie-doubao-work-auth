@@ -15,7 +15,7 @@
  *
  * 导出只有这一个函数——入口模块导出的每个函数都会被当成插件调用。
  */
-import { buildProvider, buildModels, magpieModels, markFellBack } from './lib/models.mjs'
+import { buildProvider, buildModels, magpieModels, markFellBack, _internal as modelsInternal } from './lib/models.mjs'
 import { DesktopSession, FALLBACK_BOT } from './lib/session.mjs'
 import { FeishuSession } from './lib/feishu.mjs'
 import { importDesktop } from './lib/desktop.mjs'
@@ -51,6 +51,8 @@ export const PROVIDER = 'doubao'
 // 只能落成同源的一个脚本：page/data.js。页面读 globalThis.DOUBAO_OVERVIEW；点「刷新」
 // 会把 pendingRefresh 写进插件选项，magpie 带着新选项再调一次本插件，我们重算并重写它。
 const OVERVIEW_DATA_FILE = fileURLToPath(new URL('./page/data.js', import.meta.url))
+// 上一次 provider.models 算出来的清单（页面里「模型」那块的统计用）
+let lastModelCatalog = {}
 
 
 // ---------------------------------------------------------------- ACP（本地 CLI）
@@ -303,10 +305,33 @@ async function acpModels(cliUid = null, force = false) {
  * 所以这里拿网页那份清单来补：同一个模型（id 去掉 acp- 之后应该一模一样）有倍率
  * 就抄过来，上下文取两者较大的。补不到就保持原来的 0，不编。
  */
+/**
+ * ACP 的模型 id 到网页清单的对应：先按 id 直接找；数字 id（9 = 自动）按网页的别名规约；
+ * 再找不到就用显示名比（去掉「 · ACP」后缀）。都找不到就返回 null，不编倍率。
+ */
+function lookupCatalog(catalog, base, id, item) {
+  if (!catalog) return null
+  if (catalog[base]) return catalog[base]
+  if (catalog[id]) return catalog[id]
+  if (/^\d+$/.test(base)) {
+    const alias = modelsInternal?.slugify?.(String(item?.name ?? ''), base)
+    if (alias && catalog[alias]) return catalog[alias]
+  }
+  const wanted = String(item?.name ?? '').trim().toLowerCase()
+  if (wanted) {
+    for (const [key, entry] of Object.entries(catalog)) {
+      if (key.startsWith(ACP_PREFIX)) continue
+      if (String(entry?.name ?? '').trim().toLowerCase() === wanted) return entry
+    }
+  }
+  return null
+}
+
 function acpMagpieModels(models, catalog = null) {
   return Object.fromEntries(models.map((item) => {
     const id = acpModelId(item.modelId)
-    const known = catalog?.[id.slice(ACP_PREFIX.length)] ?? catalog?.[id] ?? null
+    const base = id.slice(ACP_PREFIX.length)
+    const known = lookupCatalog(catalog, base, id, item) 
     return [id, {
       id,
       providerID: PROVIDER,
@@ -488,9 +513,15 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
       }
     } catch { /* 没有 CLI 账号就是没有 */ }
 
+    const models = Object.entries(lastModelCatalog ?? {}).map(([id, m]) => ({
+      rate: m?.rate,
+      chan: id.startsWith(ACP_PREFIX) ? 'cli' : 'web',
+    }))
+
     return buildSnapshot({
       accounts: rows,
       requests: ledger.list(),
+      models,
       acp: {
         sessions: acpSessions._map?.size ?? null,
         idleMs: DEFAULT_IDLE_MS,
@@ -540,6 +571,17 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
       log('warn', `写概览快照失败：${error?.message || error}`)
       return false
     }
+  }
+
+  /** 模型清单变化后（magpie 会定时取模型）把快照重写一遍，不只是加载时那一次。 */
+  let overviewWriteTimer = null
+  function scheduleOverviewWrite() {
+    if (overviewWriteTimer) return
+    overviewWriteTimer = setTimeout(() => {
+      overviewWriteTimer = null
+      writeOverview().catch(() => {})
+    }, 1200)
+    overviewWriteTimer.unref?.()
   }
 
   function bindingOf(auth) {
@@ -1039,7 +1081,10 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
         if (binding.source === 'cli') {
           const cliUid = resolveCliUid(binding)
           try {
-            return acpMagpieModels(await acpModels(cliUid), provider.models)
+            const only = acpMagpieModels(await acpModels(cliUid), provider.models)
+            lastModelCatalog = only
+            scheduleOverviewWrite()
+            return only
           } catch (error) {
             log('warn', `ACP 模型挂载失败：${error?.message}`)
             return {}
@@ -1064,6 +1109,8 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
           log('warn', `ACP 模型挂载失败：${error?.message}`)
         }
         // 退回基线时把原因带上，magpie 才会显示真原因而不是它自己的通用猜测（#37）
+        lastModelCatalog = base
+        scheduleOverviewWrite()
         return fellBackWhy ? markFellBack(base, fellBackWhy) : base
       },
     },
