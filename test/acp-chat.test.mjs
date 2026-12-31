@@ -594,6 +594,133 @@ test('记住的会话 load 失败退回新建时打日志（不再静默丢上�
   assert.equal(sessions.map.get('k')?.acpSessionId, 'fake-session-1', '键下应改成新建的会话')
 })
 
+test('同一 x-magpie-session 换工作目录：各用各的豆包会话，不复用旧目录的会话（cwd 漂移）', async () => {
+  const dirA = mkdtempSync(join(tmpdir(), 'acp-cwd-a-'))
+  const dirB = mkdtempSync(join(tmpdir(), 'acp-cwd-b-'))
+  const client = makeClient()
+  const sessions = makeSessions()
+  const req = (dir) => new Request('https://www.doubao.com/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-magpie-work-dir': dir, 'x-magpie-session': 'sess-1' },
+    body: JSON.stringify({ model: 'acp-x', messages: [{ role: 'user', content: '你好' }] }),
+  })
+  try {
+    const r1 = await chatAcp({ client, sessions }, req(dirA))
+    await drain(r1)
+    const r2 = await chatAcp({ client, sessions }, req(dirB))
+    await drain(r2)
+    assert.equal(r1.headers.get('x-doubao-session'), 'fake-session-1')
+    assert.equal(r2.headers.get('x-doubao-session'), 'fake-session-2', '换目录必须新建会话，不能拿 A 目录的会话在 B 目录用')
+
+    const keyA = acpSessionKey(req(dirA), dirA, 'acp-x')
+    const keyB = acpSessionKey(req(dirB), dirB, 'acp-x')
+    assert.notEqual(keyA, keyB)
+    assert.equal(sessions.map.get(keyA)?.acpSessionId, 'fake-session-1')
+    assert.equal(sessions.map.get(keyB)?.acpSessionId, 'fake-session-2')
+    assert.equal(sessions.map.get(keyA)?.cwd, dirA, '键下应记下会话的工作目录')
+    assert.equal(sessions.map.get(keyB)?.cwd, dirB)
+
+    // 回到 A：仍然接回 A 自己的那条会话
+    const r3 = await chatAcp({ client, sessions }, req(dirA))
+    await drain(r3)
+    assert.equal(r3.headers.get('x-doubao-session'), 'fake-session-1')
+  } finally {
+    client.stop()
+    delete process.env.FAKE_ACP_MODE
+  }
+})
+
+test('x-magpie-session=acp:<id> 在别的目录切已有会话：拒绝复用，报 409 acp_session_cwd_mismatch', async () => {
+  const dirA = mkdtempSync(join(tmpdir(), 'acp-cwd-a-'))
+  const dirB = mkdtempSync(join(tmpdir(), 'acp-cwd-b-'))
+  const client = makeClient()
+  const sessions = makeSessions()
+  const req = (dir, sid) => new Request('https://www.doubao.com/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-magpie-work-dir': dir, 'x-magpie-session': sid },
+    body: JSON.stringify({ model: 'acp-x', messages: [{ role: 'user', content: '你好' }] }),
+  })
+  try {
+    const r1 = await chatAcp({ client, sessions }, req(dirA, 'zcode-A'))
+    await drain(r1)
+    const sessionId = r1.headers.get('x-doubao-session')
+    assert.equal(sessionId, 'fake-session-1')
+
+    const bad = await chatAcp({ client, sessions }, req(dirB, `acp:${sessionId}`))
+    assert.equal(bad.status, 409)
+    const body = await bad.json()
+    assert.equal(body.error.code, 'acp_session_cwd_mismatch')
+
+    // 同目录下切回这条会话是正常允许的
+    const ok = await chatAcp({ client, sessions }, req(dirA, `acp:${sessionId}`))
+    await drain(ok)
+    assert.equal(ok.status, 200)
+  } finally {
+    client.stop()
+    delete process.env.FAKE_ACP_MODE
+  }
+})
+
+test('记住的会话的工作目录与本次不一致：不 load，直接新建并打日志', async () => {
+  const dirA = mkdtempSync(join(tmpdir(), 'acp-cwd-a-'))
+  const dirB = mkdtempSync(join(tmpdir(), 'acp-cwd-b-'))
+  const client = makeClient()
+  const sessions = makeSessions()
+  const warns = []
+  const origWarn = console.warn
+  console.warn = (...args) => { warns.push(args.join(' ')) }
+  let loaded = 0
+  const origLoad = client.loadSession.bind(client)
+  client.loadSession = async (...args) => { loaded += 1; return origLoad(...args) }
+  try {
+    // fake-session-old 在假 CLI 那边没有目录限制，如果不做本地校验就会被直接复用
+    await sessions.put('k', { acpSessionId: 'fake-session-old', cwd: dirA })
+    const response = await chatAcp(
+      { client, sessions, keyOf: () => 'k' },
+      new Request('https://www.doubao.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-magpie-work-dir': dirB },
+        body: JSON.stringify({ model: 'acp-x', messages: [{ role: 'user', content: '你好' }] }),
+      }),
+    )
+    assert.equal(response.status, 200)
+    await drain(response)
+    assert.equal(loaded, 0, '目录不一致的旧会话不该走 loadSession')
+    assert.equal(sessions.map.get('k')?.acpSessionId, 'fake-session-1')
+    assert.equal(sessions.map.get('k')?.cwd, dirB)
+    assert.ok(warns.some((line) => line.includes('fake-session-old') && line.includes('不复用')), `应有不复用旧会话的日志：${JSON.stringify(warns)}`)
+  } finally {
+    console.warn = origWarn
+    client.stop()
+    delete process.env.FAKE_ACP_MODE
+  }
+})
+
+test('请求里既没有工作目录头也没有目录线索：退回进程目录并打日志', async () => {
+  const client = makeClient()
+  const sessions = makeSessions()
+  const warns = []
+  const origWarn = console.warn
+  console.warn = (...args) => { warns.push(args.join(' ')) }
+  try {
+    const response = await chatAcp(
+      { client, sessions, keyOf: () => 'k' },
+      new Request('https://www.doubao.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'acp-x', messages: [{ role: 'user', content: '你好' }] }),
+      }),
+    )
+    assert.equal(response.status, 200)
+    await drain(response)
+  } finally {
+    console.warn = origWarn
+    client.stop()
+    delete process.env.FAKE_ACP_MODE
+  }
+  assert.ok(warns.some((line) => line.includes('退回进程目录')), `应有退回进程目录的日志：${JSON.stringify(warns)}`)
+})
+
 test('DOUBAO_ACP_RAW_DUMP：设了才把原文落盘，认不出的包装能一眼看出标签名（#52）', () => {
   const dir = mkdtempSync(join(tmpdir(), 'doubao-raw-'))
   const file = join(dir, 'raw.txt')
@@ -734,4 +861,83 @@ test('DOUBAO_ACP_HARD_MS 覆盖总时长上限（0 = 不限时）', async () => 
     else process.env.DOUBAO_ACP_HARD_MS = prev
   }
   assert.deepEqual(seen, [10 * 60 * 1000, 1_800_000, 0], '默认 10 分钟；环境变量按毫秒覆盖；0 表示不限时')
+})
+
+test('ACP 静默期间按周期推心跳 reasoning_content，正文不掺水', async () => {
+  const listeners = new Set()
+  const fakeClient = {
+    ensureStarted: async () => {},
+    newSession: async () => ({ sessionId: 's-heart' }),
+    loadSession: async () => ({}),
+    modelsForSession: () => [],
+    setSessionConfigOption: async () => {},
+    onUpdate: (fn) => { listeners.add(fn); return () => listeners.delete(fn) },
+    onActivity: () => () => {},
+    prompt: async (sid) => {
+      await new Promise((resolve) => setTimeout(resolve, 140))
+      for (const fn of listeners) {
+        fn({ sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { text: '完成' } } })
+      }
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      return { stopReason: 'end_turn' }
+    },
+    stop: () => {},
+  }
+  const sessions = { async get() { return undefined }, async put() {} }
+  const res = await chatAcp(
+    { client: fakeClient, sessions, keyOf: () => 'k', heartbeatMs: 30, idleMs: 5000, hardMs: 5000 },
+    new Request('https://www.doubao.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-magpie-work-dir': WORKDIR },
+      body: JSON.stringify({ model: 'acp-x', messages: [{ role: 'user', content: '干点活' }] }),
+    }),
+  )
+  assert.equal(res.status, 200)
+  const events = await drain(res)
+  const heartbeatLines = events
+    .filter((e) => e && typeof e === 'object')
+    .map((e) => e.choices?.[0]?.delta?.reasoning_content ?? '')
+    .filter((text) => text.includes('仍在执行'))
+  assert.ok(heartbeatLines.length >= 2, `静默 140ms 应至少推 2 次心跳：${JSON.stringify(heartbeatLines)}`)
+  assert.match(heartbeatLines[0], /^\[豆包 CLI 仍在执行…已等待 \d+s\]/)
+  const content = events
+    .filter((e) => e && typeof e === 'object')
+    .map((e) => e.choices?.[0]?.delta?.content ?? '')
+    .join('')
+  assert.equal(content, '完成', '心跳只能进 reasoning_content，不能污染正文')
+})
+
+test('DOUBAO_ACP_HEARTBEAT_MS=0 可关闭心跳', async () => {
+  const fakeClient = {
+    ensureStarted: async () => {},
+    newSession: async () => ({ sessionId: 's-hb-off' }),
+    loadSession: async () => ({}),
+    modelsForSession: () => [],
+    setSessionConfigOption: async () => {},
+    onUpdate: () => () => {},
+    onActivity: () => () => {},
+    prompt: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      return { stopReason: 'end_turn' }
+    },
+    stop: () => {},
+  }
+  const sessions = { async get() { return undefined }, async put() {} }
+  const prev = process.env.DOUBAO_ACP_HEARTBEAT_MS
+  try {
+    process.env.DOUBAO_ACP_HEARTBEAT_MS = '0'
+    const res = await chatAcp(
+      { client: fakeClient, sessions, keyOf: () => 'k', idleMs: 5000, hardMs: 5000 },
+      new Request('https://www.doubao.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-magpie-work-dir': WORKDIR },
+        body: JSON.stringify({ model: 'acp-x', messages: [{ role: 'user', content: '干点活' }] }),
+      }),
+    )
+    const events = await drain(res)
+    assert.equal(events.some((e) => e?.choices?.[0]?.delta?.reasoning_content?.includes('仍在执行')), false)
+  } finally {
+    if (prev === undefined) delete process.env.DOUBAO_ACP_HEARTBEAT_MS
+    else process.env.DOUBAO_ACP_HEARTBEAT_MS = prev
+  }
 })

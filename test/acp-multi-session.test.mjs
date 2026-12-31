@@ -64,15 +64,23 @@ test('缺会话头时按第一条用户消息分桶：同一段对话每轮同�
   // 另一段对话：第一条消息不同 → 不同键
   assert.notEqual(acpSessionKey(req, '/dir', 'acp-x', undefined, otherConversation), t1)
 
+  // 同样第一句话，换工作目录也不能共用同一条会话（否则会拿旧目录的会话干活，工作目录漂移）
+  assert.notEqual(acpSessionKey(req, '/other-dir', 'acp-x', undefined, secondTurn), t1)
+
   // 没有 user 文本时才退回「目录 + 模型」
   assert.equal(acpSessionKey(req, '/dir', 'acp-x', undefined, [{ role: 'system', content: 'x' }]), '/dir|acp-x')
 
   // DOUBAO_ACP_SESSION_KEY=legacy 整体退回老行为
   assert.equal(acpSessionKey(req, '/dir', 'acp-x', undefined, secondTurn, { legacy: true }), '/dir|acp-x')
 
-  // 显式会话头永远优先，不参与哈希
+  // 显式会话头永远优先，不参与哈希；但同样带工作目录
   const withHead = new Request('https://example.com', { method: 'POST', headers: { 'x-magpie-session': 'conv-1' } })
-  assert.equal(acpSessionKey(withHead, '/dir', 'acp-x', undefined, secondTurn), 'session:conv-1|acp-x')
+  assert.equal(acpSessionKey(withHead, '/dir', 'acp-x', undefined, secondTurn), 'session:conv-1|/dir|acp-x')
+  assert.notEqual(
+    acpSessionKey(withHead, '/other-dir', 'acp-x', undefined, secondTurn),
+    'session:conv-1|/dir|acp-x',
+    '同一个会话头换了工作目录也必须换键',
+  )
 
   // 子代理单独分桶，不会跟主对话混
   const subAgent = new Request('https://example.com', { method: 'POST', headers: { 'x-magpie-subagent': 'sub-1' } })
