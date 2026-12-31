@@ -10,17 +10,9 @@
 <div class="page">
 
   <header class="hero">
-    <div class="hero-l">
+    <div>
       <h1>豆包工作</h1>
       <p class="tagline" id="tagline">正在读取快照…</p>
-    </div>
-    <div class="hero-r">
-      <div class="seg" role="tablist" aria-label="账号筛选">
-        <span class="seg-thumb" id="seg-thumb" aria-hidden="true"></span>
-        <button type="button" role="tab" aria-selected="true" data-filter="all">全部</button>
-        <button type="button" role="tab" aria-selected="false" data-filter="web">网页</button>
-        <button type="button" role="tab" aria-selected="false" data-filter="cli">本机</button>
-      </div>
     </div>
   </header>
 
@@ -46,12 +38,12 @@
     <div class="kpi">
       <span class="kpi-label">账号</span>
       <strong class="kpi-value" id="kpi-accounts" data-count>—</strong>
-      <span class="kpi-sub" id="kpi-accounts-sub">网页 0 · 本机 0</span>
+      <span class="kpi-sub" id="kpi-accounts-sub">—</span>
     </div>
     <div class="kpi">
-      <span class="kpi-label">赠送到期</span>
-      <strong class="kpi-value small" id="kpi-gift">—</strong>
-      <span class="kpi-sub" id="kpi-gift-sub">没有活动赠送</span>
+      <span class="kpi-label">首字延迟中位</span>
+      <strong class="kpi-value" id="kpi-ttft">—</strong>
+      <span class="kpi-sub" id="kpi-ttft-sub">这个进程里还没有请求</span>
     </div>
     <div class="kpi">
       <span class="kpi-label">可用模型</span>
@@ -60,7 +52,7 @@
     </div>
   </section>
 
-  <section class="accounts" aria-labelledby="h-accounts">
+  <section aria-labelledby="h-accounts">
     <div class="section-head">
       <h2 id="h-accounts">账号</h2>
       <span class="count" id="acc-count">0</span>
@@ -69,12 +61,31 @@
     <div class="grid" id="account-grid"></div>
   </section>
 
-  <section class="models" aria-labelledby="h-models">
+  <section class="requests" aria-labelledby="h-requests">
     <div class="section-head">
-      <h2 id="h-models">倍率</h2>
-      <span class="hint">来自账号的模型菜单 · 仅展示，扣费以豆包为准</span>
+      <h2 id="h-requests">最近请求</h2>
+      <span class="count" id="req-count">0</span>
+      <span class="hint">看首字那一列，就是大家说的「慢」</span>
     </div>
-    <div class="rate-strip" id="rate-strip"></div>
+    <div class="table" id="req-table" role="table" aria-label="最近请求">
+      <div class="tr th" role="row">
+        <span role="columnheader">时刻</span>
+        <span role="columnheader">模型</span>
+        <span role="columnheader">通道</span>
+        <span role="columnheader" class="r">首字</span>
+        <span role="columnheader" class="r">总耗时</span>
+        <span role="columnheader" class="r">结果</span>
+      </div>
+      <div id="req-rows" role="rowgroup"></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-rates">
+    <div class="section-head">
+      <h2 id="h-rates">倍率</h2>
+      <span class="hint">来自账号的模型菜单 · 点右上刷新会重新拉一次</span>
+    </div>
+    <div class="rates" id="rates"></div>
   </section>
 
 </div>

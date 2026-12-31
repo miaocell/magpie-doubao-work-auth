@@ -2,7 +2,7 @@
  * 豆包工作 · 概览页
  *
  * 数据来自插件写出的同源 data.js（沙箱里发不出网络请求）。
- * 页面只负责画：账号卡片、合计指标、倍率条。
+ * 三块内容：账号卡片、最近请求（重点看首字延迟）、模型倍率。
  */
 const $ = (id) => document.getElementById(id)
 const el = (tag, cls, text) => {
@@ -14,13 +14,16 @@ const el = (tag, cls, text) => {
 
 const fmt = (n) => (Number.isFinite(n) ? Math.round(n).toLocaleString('en-US') : null)
 const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+const secs = (ms) => (Number.isFinite(ms) ? `${(ms / 1000).toFixed(1)}s` : '—')
+const hhmm = (at) => {
+  const d = new Date(at)
+  if (Number.isNaN(d.getTime())) return '—'
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
 
 // ---------------------------------------------------------------- 数字滚动
-/**
- * 数字从旧值滚到新值。只在第一次渲染或值变大时滚，避免每次重画都跳一下。
- */
 function countTo(node, value, { duration = 620 } = {}) {
-  // 注意 Number(null) 是 0 不是 NaN：null 要走「没有数据」那支
+  // Number(null) 是 0 不是 NaN：null 要走「没有数据」那支
   const target = value == null || value === '' ? Number.NaN : Number(value)
   if (!Number.isFinite(target)) {
     node.textContent = '—'
@@ -44,15 +47,7 @@ function countTo(node, value, { duration = 620 } = {}) {
   requestAnimationFrame(tick)
 }
 
-// ---------------------------------------------------------------- 状态归类
-/**
- * 每个账号算一个状态：
- *   ok        额度可读且宽裕
- *   tight     额度可读但撑不了两天
- *   unread    登录在、但没读到额度（免费体验、或上游没给）
- *   expired   登录态过期
- *   cli       本机 CLI 账号（不报积分）
- */
+// ---------------------------------------------------------------- 账号状态
 function stateOf(account) {
   if (account.channel === 'cli') return 'cli'
   if (account.note) return 'expired'
@@ -78,6 +73,7 @@ function renderKpis(snapshot) {
   const accounts = snapshot?.accounts ?? []
   const totals = snapshot?.totals ?? {}
   const models = snapshot?.models ?? {}
+  const hist = snapshot?.hist ?? {}
 
   countTo($('kpi-left'), totals.left)
   $('kpi-left-sub').textContent = Number.isFinite(totals.left)
@@ -89,14 +85,15 @@ function renderKpis(snapshot) {
   countTo($('kpi-accounts'), accounts.length)
   $('kpi-accounts-sub').textContent = `网页 ${webCount} · 本机 ${cliCount}`
 
-  if (Number.isFinite(totals.gift) && totals.gift > 0) {
-    $('kpi-gift').textContent = Number.isFinite(totals.giftDays)
-      ? (totals.giftDays <= 1 ? '明天' : `${totals.giftDays} 天后`)
-      : '—'
-    $('kpi-gift-sub').textContent = `赠送 ${fmt(totals.gift)} 额度`
+  if (Number.isFinite(hist.median)) {
+    $('kpi-ttft').textContent = `${hist.median.toFixed(1)}s`
+    const slow = Number.isFinite(hist.slow) ? hist.slow : null
+    $('kpi-ttft-sub').textContent = Number.isFinite(hist.total) && hist.total
+      ? `${hist.total} 次${slow ? ` · 超 8s ${slow} 次` : ''}`
+      : '样本还很少'
   } else {
-    $('kpi-gift').textContent = '—'
-    $('kpi-gift-sub').textContent = '没有活动赠送'
+    $('kpi-ttft').textContent = '—'
+    $('kpi-ttft-sub').textContent = '这个进程里还没有请求'
   }
 
   countTo($('kpi-models'), models.total)
@@ -116,8 +113,7 @@ function renderKpis(snapshot) {
 function row(label, value, cls) {
   const wrap = el('div', 'row')
   wrap.append(el('dt', '', label))
-  const dd = el('dd', cls ?? '', value)
-  wrap.append(dd)
+  wrap.append(el('dd', cls ?? '', value))
   return wrap
 }
 
@@ -159,7 +155,6 @@ function accountCard(account, index) {
     fill.style.width = '0%'
     meter.append(fill)
     card.append(meter)
-    // 下一帧再设宽度，让过渡跑起来
     requestAnimationFrame(() => {
       fill.style.width = `${Math.max(2, Math.round((account.left / account.total) * 100))}%`
     })
@@ -188,39 +183,109 @@ function accountCard(account, index) {
   return card
 }
 
-function renderAccounts(snapshot, filter = 'all') {
+function renderAccounts(snapshot) {
   const grid = $('account-grid')
   grid.textContent = ''
-  const all = snapshot?.accounts ?? []
-  const list = all
-    .filter((a) => (filter === 'all' ? true : filter === 'cli' ? a.channel === 'cli' : a.channel !== 'cli'))
+  const list = (snapshot?.accounts ?? [])
     .slice()
     .sort((a, b) => (a.daysLeft ?? Number.POSITIVE_INFINITY) - (b.daysLeft ?? Number.POSITIVE_INFINITY))
-
   $('acc-count').textContent = String(list.length)
   if (!list.length) {
-    grid.append(el('p', 'empty-card', all.length ? '这个筛选下没有账号。' : '还没有账号。先在 magpie 里登录一次豆包工作。'))
+    grid.append(el('p', 'empty-card', '还没有账号。先在 magpie 里登录一次豆包工作。'))
     return
   }
   list.forEach((account, i) => grid.append(accountCard(account, i)))
 }
 
-// ---------------------------------------------------------------- 倍率条
+// ---------------------------------------------------------------- 最近请求
+function ttftClass(ms) {
+  if (!Number.isFinite(ms)) return { cls: '', text: '—' }
+  const s = ms / 1000
+  const cls = s <= 3 ? 'fast' : s <= 8 ? 'ok' : s <= 15 ? 'slow' : 'very-slow'
+  return { cls, text: `${s.toFixed(1)}s` }
+}
+
+function modelTone(name) {
+  const n = String(name)
+  if (/DeepSeek/i.test(n)) return 'var(--accent)'
+  if (/豆包|Doubao/i.test(n)) return 'var(--green)'
+  if (/GLM/i.test(n)) return 'var(--amber)'
+  if (/Kimi/i.test(n)) return 'color-mix(in srgb, var(--accent) 62%, var(--muted))'
+  if (/Qwen/i.test(n)) return 'color-mix(in srgb, var(--amber) 70%, var(--muted))'
+  return 'var(--muted)'
+}
+
+function renderRequests(snapshot) {
+  const host = $('req-rows')
+  host.textContent = ''
+  const rows = Array.isArray(snapshot?.requests) ? snapshot.requests : []
+  $('req-count').textContent = String(rows.length)
+
+  if (!rows.length) {
+    const empty = el('div', 'tr empty-row', '这个进程里还没有请求记录。用一次模型再回来看，首字延迟就会出现在这里。')
+    empty.setAttribute('role', 'row')
+    host.append(empty)
+    return
+  }
+
+  for (const item of rows.slice(0, 20)) {
+    const tr = el('div', 'tr body')
+    tr.setAttribute('role', 'row')
+
+    const time = el('time', '', hhmm(item.at))
+    time.setAttribute('role', 'cell')
+
+    const model = el('div', 'model')
+    model.setAttribute('role', 'cell')
+    const dot = el('i', 'dot')
+    dot.style.background = modelTone(item.model)
+    dot.setAttribute('aria-hidden', 'true')
+    model.append(dot, el('span', '', item.model || '未知模型'))
+
+    const chan = el('span', `chan${item.chan === 'cli' ? ' cli' : ''}`, item.chan === 'cli' ? '本机' : '网页')
+    chan.setAttribute('role', 'cell')
+
+    const ttft = ttftClass(item.ttft)
+    const ttftCell = el('span', `r ttft ${ttft.cls}`, ttft.text)
+    ttftCell.setAttribute('role', 'cell')
+
+    const dur = el('span', 'r dur', secs(item.dur))
+    dur.setAttribute('role', 'cell')
+
+    const res = el('span', `r res ${item.res === 'ok' ? 'ok' : 'bad'}`)
+    res.setAttribute('role', 'cell')
+    if (item.res === 'ok') {
+      res.setAttribute('aria-label', '成功')
+      const ok = el('i', 'okdot')
+      ok.setAttribute('aria-hidden', 'true')
+      res.append(ok)
+    } else {
+      res.textContent = item.note || '失败'
+    }
+
+    tr.append(time, model, chan, ttftCell, dur, res)
+    host.append(tr)
+  }
+}
+
+// ---------------------------------------------------------------- 倍率
 function renderRates(snapshot) {
-  const strip = $('rate-strip')
-  strip.textContent = ''
+  const host = $('rates')
+  host.textContent = ''
   const rates = snapshot?.rates
   if (!Array.isArray(rates) || !rates.length) {
-    strip.append(el('span', 'rate-chip', '还没有读到倍率（要等账号的模型菜单拉取成功）'))
+    host.append(el('p', 'empty-card', '还没有读到倍率，要等某个账号的模型菜单拉取成功。'))
     return
   }
   const sorted = rates.slice().sort((a, b) => (a.rate ?? 99) - (b.rate ?? 99))
   sorted.forEach((item, i) => {
-    const chip = el('span', `rate-chip${item.chan === 'cli' ? ' cli' : ''}`)
-    chip.style.animationDelay = `${Math.min(i, 12) * 26}ms`
-    chip.append(el('span', 'n', item.name))
-    chip.append(el('span', 'r', Number.isFinite(item.rate) ? `${item.rate}x` : '—'))
-    strip.append(chip)
+    const chip = el('span', `rate${item.chan === 'cli' ? ' cli' : ''}${item.rate === 0 ? ' free' : ''}`)
+    chip.style.animationDelay = `${Math.min(i, 20) * 18}ms`
+    const name = el('span', 'n', item.name)
+    name.title = item.name
+    chip.append(name)
+    chip.append(el('span', 'r', Number.isFinite(item.rate) ? (item.rate === 0 ? '免费' : `${item.rate}x`) : '—'))
+    host.append(chip)
   })
 }
 
@@ -231,36 +296,12 @@ function stamp(at) {
   $('snap-time').textContent = `${date.getFullYear()}/${p(date.getMonth() + 1)}/${p(date.getDate())} ${p(date.getHours())}:${p(date.getMinutes())}:${p(date.getSeconds())}`
 }
 
-function render(snapshot, filter) {
+function render(snapshot) {
   renderKpis(snapshot)
-  renderAccounts(snapshot, filter)
+  renderAccounts(snapshot)
+  renderRequests(snapshot)
   renderRates(snapshot)
   stamp(snapshot?.at)
-}
-
-// ---------------------------------------------------------------- 筛选滑块
-let currentFilter = 'all'
-function wireSeg() {
-  const buttons = [...document.querySelectorAll('.seg button')]
-  const thumb = $('seg-thumb')
-  const place = () => {
-    const active = buttons.find((b) => b.getAttribute('aria-selected') === 'true') ?? buttons[0]
-    if (!active) return
-    thumb.style.width = `${active.offsetWidth}px`
-    thumb.style.transform = `translateX(${active.offsetLeft - 3}px)`
-  }
-  for (const button of buttons) {
-    button.addEventListener('click', () => {
-      currentFilter = button.dataset.filter
-      for (const other of buttons) other.setAttribute('aria-selected', String(other === button))
-      place()
-      renderAccounts(globalThis.DOUBAO_OVERVIEW, currentFilter)
-    })
-  }
-  // 字体加载完宽度会变，窗口变化也跟着重算
-  requestAnimationFrame(place)
-  addEventListener('resize', place)
-  document.fonts?.ready?.then(place).catch(() => {})
 }
 
 // ---------------------------------------------------------------- 刷新
@@ -274,7 +315,7 @@ function reloadData() {
   })
 }
 
-async function waitForFresh(before, { timeoutMs = 30_000, gap = 1000 } = {}) {
+async function waitForFresh(before, { timeoutMs = 40_000, gap = 1000 } = {}) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, gap))
@@ -293,13 +334,11 @@ function wireRefresh() {
     const before = globalThis.DOUBAO_OVERVIEW?.at ?? 0
     try {
       const opts = (await window.magpie?.options?.get?.()) ?? {}
-      await window.magpie?.options?.set?.({ ...opts, pendingRefresh: { at: Date.now() } })
+      // forceModels：让插件跳过模型清单的 10 分钟缓存，重新去上游拉一次倍率
+      await window.magpie?.options?.set?.({ ...opts, pendingRefresh: { at: Date.now(), forceModels: true } })
       const fresh = await waitForFresh(before)
-      if (fresh) {
-        render(globalThis.DOUBAO_OVERVIEW, currentFilter)
-      } else {
-        $('snap-time').textContent = '还在取额度，稍后再点一次'
-      }
+      if (fresh) render(globalThis.DOUBAO_OVERVIEW)
+      else $('snap-time').textContent = '还在取数据，稍后再点一次'
     } catch (error) {
       $('snap-time').textContent = `刷新失败：${String(error?.message || error).slice(0, 30)}`
     } finally {
@@ -311,12 +350,11 @@ function wireRefresh() {
 
 // ---------------------------------------------------------------- 启动
 async function main() {
-  wireSeg()
   wireRefresh()
   try {
     const snapshot = globalThis.DOUBAO_OVERVIEW
     if (!snapshot) throw new Error('没有快照')
-    render(snapshot, currentFilter)
+    render(snapshot)
   } catch {
     $('tagline').textContent = '插件还没有写出快照 · 打开 magpie 的豆包工作页即可生成'
   }
@@ -329,12 +367,6 @@ async function main() {
     }
     apply(theme)
     window.magpie.onTheme?.(apply)
-    // magpie 那边可能在我们打开之前就写好了新快照：进来先对一次
-    const at = globalThis.DOUBAO_OVERVIEW?.at
-    if (at && Date.now() - at > 60_000) {
-      const fresh = await reloadData()
-      if (fresh) render(globalThis.DOUBAO_OVERVIEW, currentFilter)
-    }
   } else {
     const btn = el('button', 'refresh', '深色')
     btn.type = 'button'
@@ -343,8 +375,8 @@ async function main() {
       document.documentElement.dataset.theme = dark ? 'dark' : 'light'
       btn.textContent = dark ? '浅色' : '深色'
     })
-    btn.style.marginLeft = '8px'
-    document.querySelector('.hero-r').append(btn)
+    btn.style.marginLeft = 'auto'
+    document.querySelector('.snapshot').append(btn)
   }
 }
 

@@ -466,8 +466,10 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
   // 页面上的「刷新」会在插件选项里留一个 pendingRefresh；magpie 带着新选项再调一次
   // 本插件，这里认到它就真的去取一次额度，最后把快照重写一遍（页面随后自己 reload）。
   const refreshAsked = Number(options?.pendingRefresh?.at) > 0
+  // forceModels：页面点刷新时带上，跳过模型清单的 10 分钟缓存，重新去上游读一次倍率
+  const forceModels = refreshAsked && options?.pendingRefresh?.forceModels === true
   Promise.resolve()
-    .then(() => (refreshAsked ? overviewRefresh() : undefined))
+    .then(() => (refreshAsked ? overviewRefresh({ forceModels }) : undefined))
     .then(() => writeOverview())
     .catch((error) => log('warn', `概览快照没写成：${error?.message || error}`))
 
@@ -548,7 +550,7 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
    * 打开页面本身不打上游（不然每开一次就是三个账号 × 四个接口）；只有用户
    * 主动刷新才取，而且沿用 usage() 那套 30 秒缓存。CLI 账号没有网页额度，跳过。
    */
-  async function overviewRefresh() {
+  async function overviewRefresh({ forceModels = false } = {}) {
     let list = []
     try { list = await listAccounts() } catch { return }
     // 只刷 magpie 在用的账号（历史遗留的不去打扰上游），并且给整批一个上限：
@@ -566,6 +568,10 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
         session.usageCache = undefined
         const value = await computeUsage(session)
         session.usageCache = { at: Date.now(), value }
+        // 倍率会变：点刷新时把模型菜单也强制重拉一次（平时走 10 分钟缓存）
+        if (forceModels) {
+          try { await session.models(undefined, true) } catch { /* 拉不到就沿用旧的 */ }
+        }
       } catch (error) {
         log('warn', `刷新额度失败（${account.uid}）：${error?.message || error}`)
       }
