@@ -142,7 +142,8 @@ function accountCard(account, index) {
   const hasLeft = Number.isFinite(account.left)
   figure.append(el('span', `figure${hasLeft ? '' : ' dash'}`, hasLeft ? fmt(account.left) : '—'))
   figure.append(el('span', 'figure-note',
-    hasLeft && Number.isFinite(account.total) ? `/ ${fmt(account.total)}` : '额度未读取'))
+    hasLeft && Number.isFinite(account.total) ? `/ ${fmt(account.total)}`
+      : state === 'cli' ? '不占积分' : '额度未读取'))
 
   const foot = el('p', 'card-foot')
   if (state === 'cli') foot.textContent = '本机 CLI 账号 · 不占积分额度'
