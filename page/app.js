@@ -122,7 +122,7 @@ function renderKpis(snapshot) {
   if (accounts.length) tagline.push(`${accounts.length} 个账号`)
   if (Number.isFinite(models.total)) tagline.push(`${models.total} 个模型`)
   const bad = accounts.filter((a) => stateOf(a) === 'expired').length
-  if (bad) tagline.push(`${bad} 个需要重新登录`)
+  if (bad) tagline.push(`${bad} 个登录已过期`)
   $('tagline').textContent = tagline.join(' · ') || '还没有账号'
 }
 
@@ -204,15 +204,27 @@ function accountCard(account, index) {
 function renderAccounts(snapshot) {
   const grid = $('account-grid')
   grid.textContent = ''
-  const list = (snapshot?.accounts ?? [])
+  const all = (snapshot?.accounts ?? [])
     .slice()
     .sort((a, b) => (a.daysLeft ?? Number.POSITIVE_INFINITY) - (b.daysLeft ?? Number.POSITIVE_INFINITY))
-  $('acc-count').textContent = String(list.length)
-  if (!list.length) {
+  // 登录态过期的账号单独收在底部一句话里：它们还在 magpie 的账号列表里，
+  // 但用户平时看到的就是这么一列「已失效」，不该占掉整张卡片的位置。
+  const alive = all.filter((a) => stateOf(a) !== 'expired')
+  const dead = all.filter((a) => stateOf(a) === 'expired')
+
+  $('acc-count').textContent = String(alive.length)
+  if (!alive.length && !dead.length) {
     grid.append(el('p', 'empty-card', '还没有账号。先在 magpie 里登录一次豆包工作。'))
     return
   }
-  list.forEach((account, i) => grid.append(accountCard(account, i)))
+  alive.forEach((account, i) => grid.append(accountCard(account, i)))
+
+  if (dead.length) {
+    const note = el('p', 'dead-note')
+    note.append(el('span', 'dead-label', `${dead.length} 个账号登录态已过期`))
+    note.append(el('span', 'dead-list', dead.map((a) => a.name || a.uid).join('、')))
+    grid.append(note)
+  }
 }
 
 // ---------------------------------------------------------------- 最近请求

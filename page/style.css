@@ -537,3 +537,20 @@ body {
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: .001s !important; transition-duration: .001s !important; }
 }
+
+/* 过期账号的合并提示：一小行字，不占卡片位 */
+.dead-note {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 4px 0 0;
+  padding: 11px 14px;
+  border-radius: 11px;
+  background: var(--tint);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.dead-note .dead-label { color: var(--red); font-weight: 500; }
+.dead-note .dead-list { color: var(--faint); overflow-wrap: anywhere; }
