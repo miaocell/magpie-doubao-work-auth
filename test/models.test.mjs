@@ -367,3 +367,30 @@ test('退回基础列表时带上 magpie 认的记号与原因（#37）', () => 
   const plain = markFellBack({ a: 1 }, '')
   assert.equal(plain[Symbol.for('magpie.fellBackWhy')], undefined)
 })
+
+test('倍率优先从 multiplier.text 读取，兼容 tag_list 兜底', () => {
+  const catalog = parseModels(menu([
+    { ...model('person-kimi-k3-2-flash', 'Kimi K3.2 Flash'), multiplier: { text: '0.08x' }, tag_list: [{ type: 6, text: '新上线' }] },
+    { ...model('seed-2-2-preview', '豆包 2.2 Turbo'), multiplier: { text: '0.05x' }, tag_list: [{ type: 6, text: '限时优惠' }] },
+    { ...model('person-qwen4-max', 'Qwen 4 Max'), multiplier: { text: '0.47x' } },
+    { ...model('person-free-demo', 'Free Demo'), multiplier: { text: '小额免费' } },
+    { ...model('person-str-demo', 'Str Demo'), multiplier: '0.38x' },
+    { ...model('person-legacy-tag', 'Legacy Tag'), multiplier: { text: '' }, tag_list: [{ type: 6, text: '限时优惠 0.01x' }] },
+    { ...model('person-fallback-tag', 'Fallback Tag'), tag_list: [{ type: 2, text: '1.44x' }] },
+  ]))
+
+  assert.equal(catalog.get('kimi-k3-2-flash').rate, 0.08)
+  assert.equal(catalog.get('kimi-k3-2-flash').rateText, '0.08x')
+  assert.equal(catalog.get('kimi-k3-2-flash').tag, '新上线')
+  assert.equal(catalog.get('seed-2-2-preview').rate, 0.05)
+  assert.equal(catalog.get('qwen4-max').rate, 0.47)
+  assert.equal(catalog.get('free-demo').free, true)
+  assert.equal(catalog.get('str-demo').rate, 0.38)
+  assert.equal(catalog.get('legacy-tag').rate, 0.01)
+  assert.equal(catalog.get('fallback-tag').rate, 1.44)
+
+  const exposed = magpieModels(catalog, 'doubao')
+  assert.equal(exposed['kimi-k3-2-flash'].rate, 0.08)
+  assert.equal(exposed['qwen4-max'].rate, 0.47)
+  assert.equal(exposed['free-demo'].rate, 0)
+})
