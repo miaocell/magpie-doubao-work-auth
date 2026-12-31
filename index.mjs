@@ -453,11 +453,14 @@ export default async function DoubaoPodPlugin(input = {}) {
         const usage = session?.usageCache?.value
         const quota = usage ? summarizeWindows(usage.windows) : null
         const feishu = String(account.profile ?? '').startsWith('feishu')
+        // 额度没读到时把原因带上：页面显示「登录已过期」比显示一个「—」有用
+        const note = usage?.error ? String(usage.error).replace(/（.*?）/g, '').slice(0, 40) : null
         rows.push({
           uid: account.uid,
           name: account.name || account.uid,
           channel: feishu ? 'feishu' : 'web',
           ...(quota ? { quota } : {}),
+          ...(note ? { note } : {}),
         })
       }
     } catch (error) {
@@ -481,12 +484,37 @@ export default async function DoubaoPodPlugin(input = {}) {
     })
   }
 
+  /**
+   * 页面上点「刷新」时真的去取一次额度。
+   *
+   * 打开页面本身不打上游（不然每开一次就是三个账号 × 四个接口）；只有用户
+   * 主动刷新才取，而且沿用 usage() 那套 30 秒缓存。CLI 账号没有网页额度，跳过。
+   */
+  async function overviewRefresh() {
+    let list = []
+    try { list = await listAccounts() } catch { return }
+    await Promise.allSettled(list.slice(0, 4).map(async (account) => {
+      try {
+        const record = await loadAccount(account.uid)
+        if (record?.source === 'cli') return
+        const session = sessionFor({
+          type: 'api',
+          key: JSON.stringify({ uid: account.uid, source: record?.source === 'feishu' ? 'feishu' : 'cookie', profile: record?.profile, bot: record?.bot }),
+        })
+        const value = await computeUsage(session)
+        session.usageCache = { at: Date.now(), value }
+      } catch (error) {
+        log('warn', `刷新额度失败（${account.uid}）：${error?.message || error}`)
+      }
+    }))
+  }
+
   /** 起概览页服务；同一个进程只起一次（重复调用拿到同一个 promise）。 */
   function ensureOverviewServer() {
     if (overviewServer) return overviewServer
     if (!overviewStarting) {
       const port = Number(process.env.DOUBAO_OVERVIEW_PORT || 3477)
-      overviewStarting = startOverviewServer({ port, pageDir: OVERVIEW_PAGE_DIR, snapshot: overviewSnapshot })
+      overviewStarting = startOverviewServer({ port, pageDir: OVERVIEW_PAGE_DIR, snapshot: overviewSnapshot, onRefresh: overviewRefresh })
         .then((server) => {
           overviewServer = server
           log('info', `概览页在 ${server.url}`)

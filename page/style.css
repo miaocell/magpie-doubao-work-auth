@@ -263,3 +263,5 @@ body.refreshing .dim-data { opacity: .45; }
 /* 没有扣分数据时收起那一列（表头和数据一起收） */
 .table.no-cost .tr { grid-template-columns: 42px minmax(0, 1fr) 54px 52px 48px 48px; }
 .table.no-cost .tr > :nth-child(4) { display: none; }
+
+.row2 .bad { color: var(--red); }

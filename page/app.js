@@ -112,6 +112,16 @@ function renderTotals(snapshot) {
   }
 }
 
+/** 头像上的一个字：优先数字、再中文/字母；名字以 {{ 之类开头时退回「豆」。 */
+function avatarLabel(account) {
+  const source = `${account.name ?? ''} ${account.uid ?? ''}`
+  const digits = source.match(/\d{2}/)
+  if (digits) return digits[0]
+  const word = source.match(/[一-龥A-Za-z]{1,2}/)
+  if (word) return word[0].toUpperCase()
+  return '豆'
+}
+
 // ---------------------------------------------------------------- 账号
 function renderAccounts(snapshot) {
   const host = $('account-rows')
@@ -132,7 +142,7 @@ function renderAccounts(snapshot) {
     const tight = days !== null && days <= 1
     const row = el('div', `acc${tight ? ' tight' : ''}`)
 
-    const label = account.channel === 'cli' ? 'CLI' : String(account.name || account.uid).slice(0, 2).toUpperCase()
+    const label = account.channel === 'cli' ? 'CLI' : avatarLabel(account)
     const av = el('span', `av${account.channel === 'cli' ? ' cli' : ''}`, label)
     av.setAttribute('aria-hidden', 'true')
 
@@ -148,6 +158,7 @@ function renderAccounts(snapshot) {
     }
     if (account.checkin) row2.append(el('span', '', account.checkin.done ? '今日已签' : '今日未签'))
     if (tight && ratio !== null) row2.append(el('span', 'pct', `剩 ${Math.round(ratio * 100)}%`))
+    if (account.note) row2.append(el('span', 'bad', account.note))
     if (!row2.childNodes.length) row2.append(el('span', '', account.channel === 'cli' ? '不走积分' : '额度未读取'))
 
     who.append(row1, row2)
@@ -190,18 +201,17 @@ function renderRequests(snapshot) {
   const rows = Array.isArray(snapshot?.requests) ? snapshot.requests : []
   $('req-count').textContent = String(rows.length)
 
-  if (!rows.length) {
-    const empty = el('p', 'empty', '这个进程里还没有请求记录。等有人用一次模型再回来看。')
-    host.append(empty)
-    return
-  }
-
   // 扣分要不要显示：攒不到就不摆一列「—」
   const hasCost = rows.some((r) => Number.isFinite(r.cost))
   $('req-table').classList.toggle('no-cost', !hasCost)
   $('req-foot').textContent = hasCost
     ? '扣分按调用前后余额差值算，四舍五入到整数；只留本进程最近 100 条。'
     : '只留本进程最近 100 条；扣分要等接入逐次计量后再显示。'
+
+  if (!rows.length) {
+    host.append(el('p', 'empty', '这个进程里还没有请求记录。等有人用一次模型再回来看。'))
+    return
+  }
 
   for (const item of rows.slice(0, 10)) {
     const row = el('div', 'tr body')

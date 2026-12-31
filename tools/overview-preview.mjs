@@ -40,3 +40,5 @@ const server = await startOverviewServer({
 })
 
 console.log(`概览页预览：${server.url}  (Ctrl+C 结束)`)
+// 服务本身 unref 了，这里靠一个计时器把进程留住
+setInterval(() => {}, 1000)
