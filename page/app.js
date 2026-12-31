@@ -80,10 +80,13 @@ function renderKpis(snapshot) {
     ? (Number.isFinite(totals.total) ? `总量 ${fmt(totals.total)}` : `${accounts.length} 个账号`)
     : '没有可读的额度'
 
-  const webCount = accounts.filter((a) => a.channel !== 'cli').length
-  const cliCount = accounts.filter((a) => a.channel === 'cli').length
-  countTo($('kpi-accounts'), accounts.length)
-  $('kpi-accounts-sub').textContent = `网页 ${webCount} · 本机 ${cliCount}`
+  // 过期的账号不收进这张大数字（卡片里也不给它位置），单独在副标题里说
+  const alive = accounts.filter((a) => stateOf(a) !== 'expired')
+  const dead = accounts.length - alive.length
+  const cliCount = alive.filter((a) => a.channel === 'cli' || a.alsoCli).length
+  const webCount = alive.length - alive.filter((a) => a.channel === 'cli').length
+  countTo($('kpi-accounts'), alive.length)
+  $('kpi-accounts-sub').textContent = `网页 ${webCount} · 本机 ${cliCount}${dead ? ` · 已过期 ${dead}` : ''}`
 
   const ttftEl = $('kpi-ttft')
   const bars = $('ttft-bars')
@@ -163,6 +166,7 @@ function accountCard(account, index) {
   if (state === 'cli') foot.textContent = '本机 CLI 账号 · 不占积分额度'
   else if (state === 'expired') foot.textContent = '登录态已过期，需要重新登录这个账号'
   else if (Number.isFinite(account.daysLeft)) foot.textContent = `按今天的用量估算，还能撑 ${account.daysLeft} 天`
+  else if (hasLeft) foot.textContent = '还没有今天的用量，算不出能撑几天'
   else foot.textContent = '账号没有报出额度明细'
 
   card.append(head, figure, foot)
