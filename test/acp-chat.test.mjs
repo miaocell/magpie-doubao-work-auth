@@ -941,3 +941,48 @@ test('DOUBAO_ACP_HEARTBEAT_MS=0 可关闭心跳', async () => {
     else process.env.DOUBAO_ACP_HEARTBEAT_MS = prev
   }
 })
+
+test('ACP 彻底走不通时用 doubao -p 兜底把这一轮做完（默认关，开了才走）', async () => {
+  const fakePrint = join(here, 'fixtures', 'fake-cli-print.mjs')
+  const sessions = makeSessions()
+  let created = 0
+  const brokenClient = {
+    ensureStarted: async () => {},
+    exe: process.execPath,
+    newSession: async () => { created += 1; throw Object.assign(new Error('握手失败'), { status: 502, code: 'acp_error' }) },
+    loadSession: async () => { throw Object.assign(new Error('握手失败'), { status: 502, code: 'acp_error' }) },
+    modelsForSession: () => [],
+    setSessionModel: async () => {},
+    setSessionConfigOption: async () => {},
+    setSessionMode: async () => {},
+    onUpdate: () => () => {},
+    onActivity: () => () => {},
+    prompt: async () => { throw Object.assign(new Error('握手失败'), { status: 502, code: 'acp_error' }) },
+    stop: () => {},
+  }
+  const ask = async (deps) => {
+    const res = await chatAcp({ client: brokenClient, sessions, ...deps }, new Request('https://www.doubao.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-magpie-work-dir': WORKDIR },
+      body: JSON.stringify({ model: 'acp-x', messages: [
+        { role: 'user', content: '第一问' },
+        { role: 'assistant', content: '答一' },
+        { role: 'user', content: '第二问' },
+      ] }),
+    }))
+    return { status: res.status, body: await drain(res) }
+  }
+
+  // 没开兜底：照旧报错
+  const off = await ask({ printFallback: false })
+  assert.notEqual(off.status, 200, '默认不该偷偷换通道重跑')
+
+  // 开了兜底：正文由 -p 那条通道给出
+  const on = await ask({ printFallback: true, printExe: process.execPath, printArgs: [fakePrint] })
+  assert.equal(on.status, 200)
+  const pieces = on.body.filter((e) => e && e.choices?.[0]?.delta?.content).map((e) => e.choices[0].delta.content)
+  const text = pieces.join('')
+  assert.ok(text.includes('收到：用户：第一问'), `兜底通道的输出应作为正文发出去：${text}`)
+  assert.ok(on.body.includes('[DONE]'))
+  assert.equal(created, 2, '每次请求都会先试一次 ACP 新建')
+})
