@@ -33,6 +33,7 @@ import { cookiesFromHeader, clientInfoFromCookies } from './lib/cookie-import.mj
 import { cookiesFromDebugPort, launchDebugBrowser } from './lib/cdp.mjs'
 import { saveAccount, loadAccount, listAccounts, removeAccount } from './lib/vault.mjs'
 import { chat } from './lib/chat.mjs'
+import { openVerifyWindow, autoWindowEnabled } from './lib/verify.mjs'
 import { checkin as runCheckin, readCheckin, CAMPAIGN_SCENE } from './lib/checkin.mjs'
 import { normalizeQuota } from './lib/quota.mjs'
 import { ProviderError } from './lib/errors.mjs'
@@ -442,6 +443,13 @@ async function computeUsage(session) {
     return normalizeQuota(overview ?? {}, summary, session.name, checkin, cards)
   } catch (error) {
     if (!(error instanceof ProviderError)) throw error
+    // 额度查询也会撞风控（429 captcha_required）。之前只有聊天请求会开验证窗口，
+    // 额度这条就只剩一句「请去网页发一句话」——用户在 magpie 里看着干着急。
+    // 这里跟 chat.mjs 的 noteChallengeAndVerify 走同一套：记冷却 + 开窗自动发一句。
+    if (error.code === 'captcha_required' && (session.challengeLeft?.() ?? 0) <= 0) {
+      session.noteChallenge?.()
+      if (autoWindowEnabled()) openVerifyWindow(session).catch(() => {})
+    }
     return { error: error.message, windows: [], ...(error.signIn ? { signIn: error.signIn } : {}) }
   }
 }
@@ -520,7 +528,13 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
     }
     try {
       for (const cli of await listVaultCliAccounts()) {
-        rows.push({ uid: cli.uid || cli.cliUid || 'cli', name: `本机 CLI${cli.uid ? ` ${String(cli.uid).slice(0, 6)}` : ''}`, channel: 'cli' })
+        const uid = cli.uid || cli.cliUid
+        // CLI 登录的是同一个豆包账号时（uid 一样），并到那张卡上：
+        // 额度还是网页那份，但标一个「本机 CLI」——不然同一个号会出现两张卡，
+        // 一张有积分、一张写「不占积分」，看着像两个账号。
+        const same = uid ? rows.find((row) => row.uid === uid) : null
+        if (same) { same.alsoCli = true; continue }
+        rows.push({ uid: uid || 'cli', name: `本机 CLI${uid ? ` ${String(uid).slice(0, 6)}` : ''}`, channel: 'cli' })
       }
     } catch { /* 没有 CLI 账号就是没有 */ }
 

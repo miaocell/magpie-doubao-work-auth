@@ -85,14 +85,31 @@ function renderKpis(snapshot) {
   countTo($('kpi-accounts'), accounts.length)
   $('kpi-accounts-sub').textContent = `网页 ${webCount} · 本机 ${cliCount}`
 
+  const ttftEl = $('kpi-ttft')
+  const bars = $('ttft-bars')
+  bars.textContent = ''
   if (Number.isFinite(hist.median)) {
-    $('kpi-ttft').textContent = `${hist.median.toFixed(1)}s`
+    ttftEl.textContent = `${hist.median.toFixed(1)}s`
+    const tone = hist.median <= 3 ? 'good' : hist.median <= 8 ? 'warn' : 'bad'
+    ttftEl.dataset.tone = tone
     const slow = Number.isFinite(hist.slow) ? hist.slow : null
     $('kpi-ttft-sub').textContent = Number.isFinite(hist.total) && hist.total
       ? `${hist.total} 次${slow ? ` · 超 8s ${slow} 次` : ''}`
       : '样本还很少'
+    // 小柱：按时间顺序取最近几次的首字，直观看出有没有越来越慢
+    const recent = (snapshot.requests ?? []).filter((r) => Number.isFinite(r.ttft)).slice(0, 14).reverse()
+    const max = Math.max(8000, ...recent.map((r) => r.ttft))
+    for (const item of recent) {
+      const bar = el('i')
+      bar.style.height = `${Math.max(10, Math.round((item.ttft / max) * 100))}%`
+      bar.style.animationDelay = `${60}ms`
+      bar.className = item.ttft <= 3000 ? 'fast' : item.ttft <= 8000 ? 'ok' : item.ttft <= 15000 ? 'slow' : 'very-slow'
+      bar.title = `首字 ${(item.ttft / 1000).toFixed(1)}s · ${item.model}`
+      bars.append(bar)
+    }
   } else {
-    $('kpi-ttft').textContent = '—'
+    ttftEl.textContent = '—'
+    delete ttftEl.dataset.tone
     $('kpi-ttft-sub').textContent = '这个进程里还没有请求'
   }
 
@@ -128,6 +145,7 @@ function accountCard(account, index) {
   const id = el('div', 'card-id')
   id.append(el('b', 'card-name', account.name || account.uid || '账号'))
   const meta = [CHANNEL_LABEL[account.channel] ?? '网页']
+  if (account.alsoCli) meta.push('本机 CLI 也登了这个号')
   if (account.checkin?.done) meta.push('今日已签')
   else if (account.checkin) meta.push('今日未签')
   id.append(el('span', 'card-meta', meta.join(' · ')))
@@ -325,6 +343,21 @@ async function waitForFresh(before, { timeoutMs = 40_000, gap = 1000 } = {}) {
   return false
 }
 
+/**
+ * 自动同步：插件一拿到新额度/签到状态就会重写 data.js，页面这边定时去「读」一下
+ * 那个同源脚本——本机文件，不是网络请求，很便宜。读到新时间戳就重画，
+ * 不用人点刷新；签到完、额度变了都能自己出现。
+ */
+function startAutoSync() {
+  const every = 15_000
+  setInterval(async () => {
+    const before = globalThis.DOUBAO_OVERVIEW?.at ?? 0
+    await reloadData()
+    const after = globalThis.DOUBAO_OVERVIEW?.at ?? 0
+    if (after > before) render(globalThis.DOUBAO_OVERVIEW)
+  }, every)
+}
+
 function wireRefresh() {
   const btn = $('refresh')
   btn.addEventListener('click', async () => {
@@ -351,6 +384,7 @@ function wireRefresh() {
 // ---------------------------------------------------------------- 启动
 async function main() {
   wireRefresh()
+  startAutoSync()
   try {
     const snapshot = globalThis.DOUBAO_OVERVIEW
     if (!snapshot) throw new Error('没有快照')
