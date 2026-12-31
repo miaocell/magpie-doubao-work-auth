@@ -85,7 +85,12 @@ function renderTotals(snapshot) {
     giftBits.push(`另有赠送 ${fmt(totals.gift)}`)
     if (Number.isFinite(totals.giftDays)) giftBits.push(totals.giftDays <= 1 ? '明天到期' : `剩 ${totals.giftDays} 天`)
   }
-  $('t-left-sub').textContent = giftBits.length ? giftBits.join('，') : `${accounts.length} 个账号`
+  if (Number.isFinite(totals.left)) {
+    $('t-left-sub').textContent = giftBits.length ? giftBits.join('，') : `${accounts.length} 个账号`
+  } else {
+    // 一个能读的额度都没有：说清楚是没读到，而不是数字就是零
+    $('t-left-sub').textContent = `没有可读的额度 · ${accounts.length} 个账号`
+  }
 
   $('t-today').textContent = Number.isFinite(day?.requests) ? fmt(day.requests) : '—'
   $('t-today-sub').textContent = Number.isFinite(day?.error)
@@ -104,7 +109,7 @@ function renderTotals(snapshot) {
     $('t-checkin').classList.toggle('ok', Boolean(checkin.done))
     $('t-checkin-sub').textContent = checkin.done
       ? (checkin.streak ? `连续 ${checkin.streak} 天` : '今天已经签过')
-      : '今天还没签'
+      : (Number.isFinite(checkin.points) ? `今天还没签 · 可领 ${checkin.points} 额度` : '今天还没签')
   } else {
     $('t-checkin').textContent = '—'
     $('t-checkin').classList.remove('ok')
@@ -156,7 +161,11 @@ function renderAccounts(snapshot) {
     if (Number.isFinite(account.gift) && account.gift > 0) {
       row2.append(el('span', '', `赠送 ${fmt(account.gift)}${Number.isFinite(account.giftDays) ? `（剩 ${account.giftDays} 天）` : ''}`))
     }
-    if (account.checkin) row2.append(el('span', '', account.checkin.done ? '今日已签' : '今日未签'))
+    if (account.checkin) {
+      const c = account.checkin
+      const text = c.done ? '今日已签' : (Number.isFinite(c.points) ? `今日未签 · 可领 ${c.points} 额度` : '今日未签')
+      row2.append(el('span', c.done ? '' : 'warn', text))
+    }
     if (tight && ratio !== null) row2.append(el('span', 'pct', `剩 ${Math.round(ratio * 100)}%`))
     if (account.note) row2.append(el('span', 'bad', account.note))
     if (!row2.childNodes.length) row2.append(el('span', '', account.channel === 'cli' ? '不走积分' : '额度未读取'))
