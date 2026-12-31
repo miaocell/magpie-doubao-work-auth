@@ -116,3 +116,41 @@ test('完整消息放在 content 里也能取到（不只是 content_block）', 
   ]
   assert.equal((await collect(sse(rows))).map((d) => d.content ?? '').join(''), '在 content 里')
 })
+
+test('上游删除已输出文字的块时保留已发出内容，不让整轮失败', async () => {
+  const response = sse([
+    { event: 'STREAM_CHUNK', data: {
+      message_id: 'm1',
+      patch_op: [{ patch_object: 1, patch_type: 2, patch_value: { content_block: [
+        { block_id: 'b0', block_type: 10000, parent_id: '', content: { text_block: { text: '先这样' } } },
+      ] } }],
+    } },
+    { event: 'STREAM_CHUNK', data: {
+      message_id: 'm1',
+      patch_op: [{ patch_object: 1, patch_type: 3, patch_value: { content_block: [
+        { block_id: 'b0', block_type: 10000, parent_id: '', is_deleted: true },
+      ] } }],
+    } },
+    { event: 'SSE_REPLY_END', data: { end_type: 3 } },
+  ])
+  assert.equal((await collect(response)).map((d) => d.content ?? '').join(''), '先这样')
+})
+
+test('上游改写已输出文字时只补发新增后缀，不让整轮失败', async () => {
+  const response = sse([
+    { event: 'STREAM_CHUNK', data: {
+      message_id: 'm1',
+      patch_op: [{ patch_object: 1, patch_type: 2, patch_value: { content_block: [
+        { block_id: 'b0', block_type: 10000, parent_id: '', content: { text_block: { text: 'abc' } } },
+      ] } }],
+    } },
+    { event: 'STREAM_CHUNK', data: {
+      message_id: 'm1',
+      patch_op: [{ patch_object: 1, patch_type: 2, patch_value: { content_block: [
+        { block_id: 'b0', block_type: 10000, parent_id: '', content: { text_block: { text: 'abXYZ' } } },
+      ] } }],
+    } },
+    { event: 'SSE_REPLY_END', data: { end_type: 3 } },
+  ])
+  assert.equal((await collect(response)).map((d) => d.content ?? '').join(''), 'abcXYZ')
+})
