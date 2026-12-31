@@ -316,11 +316,20 @@ function renderSide(snapshot) {
 }
 
 // ---------------------------------------------------------------- 取数
-async function loadSnapshot({ refresh = false } = {}) {
-  const url = refresh ? '/api/refresh' : '/api/snapshot'
-  const response = await fetch(url, { method: refresh ? 'POST' : 'GET', headers: { accept: 'application/json' } })
-  if (!response.ok) throw new Error(`HTTP ${response.status}`)
-  return response.json()
+// 数据由插件写成同源的 data.js（页面在沙箱里没有网络，fetch 一律被 CSP 挡住）。
+function readSnapshot() {
+  const snapshot = globalThis.DOUBAO_OVERVIEW
+  if (!snapshot || typeof snapshot !== 'object') throw new Error('没有快照')
+  return snapshot
+}
+
+/** 让插件重算一次并重写 data.js，然后重新加载这一页。 */
+async function requestRefresh() {
+  const opts = (await window.magpie?.options?.get?.()) ?? {}
+  await window.magpie.options.set({ ...opts, pendingRefresh: { at: Date.now() } })
+  // 插件那边要联网取额度，留足时间；页面这边先给个进度
+  $('stamp').textContent = '刷新中…'
+  setTimeout(() => { try { location.reload() } catch { /* 沙箱不让就保持原样 */ } }, 12_000)
 }
 
 function demoSnapshot() {
@@ -339,26 +348,11 @@ function demoSnapshot() {
       { at: Date.now() - 300000, model: 'Kimi K3.2 Flash', chan: 'web', dur: 9100, ttft: 3300, res: 'ok' },
       { at: Date.now() - 420000, model: 'DeepSeek V4.1 Flash', chan: 'cli', dur: 38500, ttft: 11200, res: 'ok' },
     ],
-    hist: { edges: [0, 3, 6, 9, 12, 15, 18, 21], counts: [34, 46, 30, 16, 10, 5, 3, 4], overFrom: 12, median: 3.1, total: 148 },
-    day: { requests: 148, ok: 145, error: 3 },
+    hist: { edges: [0, 3, 6, 9, 12, 15, 18, 21], counts: [2, 1, 1, 0, 0, 0, 0, 1], overFrom: 12, median: 3.1, total: 5 },
+    day: { requests: 5, ok: 4, error: 1 },
     acp: { sessions: 3, idleMs: 180000, hardMs: 600000, fallback: false },
     models: { total: 21, web: 18, cli: 3, minRate: 0.01, maxRate: 1.44 },
   }
-}
-
-function renderDay(snapshot) {
-  const day = snapshot?.day ?? {}
-  $('d-req').textContent = Number.isFinite(day.requests) ? fmt(day.requests) : '—'
-  $('d-ok').textContent = Number.isFinite(day.ok) ? fmt(day.ok) : '—'
-  $('d-err').textContent = Number.isFinite(day.error) ? fmt(day.error) : '—'
-  $('d-err').className = Number.isFinite(day.error) && day.error > 0 ? 'bad' : ''
-
-  const accounts = snapshot?.accounts ?? []
-  const models = snapshot?.models ?? {}
-  const parts = [`${accounts.length} 个账号`]
-  if (Number.isFinite(models.total)) parts.push(`${models.total} 个模型`)
-  parts.push('网页与本机 CLI 两条通道')
-  $('head-sub').textContent = parts.join(' · ')
 }
 
 function stamp(at) {
@@ -383,10 +377,9 @@ function wire() {
     btn.classList.add('busy')
     document.body.classList.add('refreshing')
     try {
-      render(await loadSnapshot({ refresh: true }))
+      await requestRefresh()
     } catch (error) {
       $('stamp').textContent = `刷新失败：${String(error?.message || error).slice(0, 24)}`
-    } finally {
       document.body.classList.remove('refreshing')
       btn.classList.remove('busy')
     }
@@ -396,9 +389,9 @@ function wire() {
 async function main() {
   wire()
   try {
-    render(await loadSnapshot())
+    render(readSnapshot())
   } catch {
-    // 直接打开这个文件、或服务还没起来：用演示数据，让样式能看
+    // 没有 data.js（插件还没写过）、或直接双击打开这个文件：用演示数据，样式能看
     document.body.dataset.demo = '1'
     render(demoSnapshot())
   }

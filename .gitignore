@@ -19,3 +19,4 @@ node_modules/
 # 本地临时文件
 *.part
 .probe*
+page/data.js

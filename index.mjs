@@ -22,10 +22,10 @@ import { importDesktop } from './lib/desktop.mjs'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { cacheRoot } from './lib/paths.mjs'
+import { writeFileSync, renameSync, mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { ledger } from './lib/ledger.mjs'
-import { buildSnapshot, summarizeWindows } from './lib/overview.mjs'
-import { startOverviewServer } from './lib/overview-server.mjs'
+import { buildSnapshot, summarizeWindows, snapshotScript } from './lib/overview.mjs'
 import { loginMethodAllowed } from './lib/login-methods.mjs'
 import { createAcpSessionStore } from './lib/acp-session-store.mjs'
 import { cookiesFromHeader, clientInfoFromCookies } from './lib/cookie-import.mjs'
@@ -47,12 +47,10 @@ import {
 export const PROVIDER = 'doubao'
 
 // ---------------------------------------------------------------- 概览页
-// 页面文件在 page/ 下，由插件自己起的 127.0.0.1 小服务端出去；magpie.page 里的
-// entry.html 只负责把窗口的 frame 导航过来（那个沙箱 connect-src 是 'none'，
-// 页面自己连不了自己的接口）。
-const OVERVIEW_PAGE_DIR = fileURLToPath(new URL('./page/', import.meta.url))
-let overviewServer = null
-let overviewStarting = null
+// 页面跑在 magpie 的沙箱里（connect-src 'none'，任何网络请求都发不出去），所以数据
+// 只能落成同源的一个脚本：page/data.js。页面读 globalThis.DOUBAO_OVERVIEW；点「刷新」
+// 会把 pendingRefresh 写进插件选项，magpie 带着新选项再调一次本插件，我们重算并重写它。
+const OVERVIEW_DATA_FILE = fileURLToPath(new URL('./page/data.js', import.meta.url))
 
 
 // ---------------------------------------------------------------- ACP（本地 CLI）
@@ -419,13 +417,18 @@ async function verify(session) {
   }
 }
 
-export default async function DoubaoPodPlugin(input = {}) {
+export default async function DoubaoPodPlugin(input = {}, options = {}) {
   const log = (level, message) => {
     try { input?.client?.app?.log?.({ body: { service: 'doubao-work', level, message } }) } catch { /* 忽略 */ }
   }
 
-  // 插件一加载就把概览页的服务挂起来（失败只记日志，不影响对话）
-  ensureOverviewServer().catch(() => {})
+  // 页面上的「刷新」会在插件选项里留一个 pendingRefresh；magpie 带着新选项再调一次
+  // 本插件，这里认到它就真的去取一次额度，最后把快照重写一遍（页面随后自己 reload）。
+  const refreshAsked = Number(options?.pendingRefresh?.at) > 0
+  Promise.resolve()
+    .then(() => (refreshAsked ? overviewRefresh() : undefined))
+    .then(() => writeOverview())
+    .catch((error) => log('warn', `概览快照没写成：${error?.message || error}`))
 
   /** 账号 → 会话。按 uid 缓存，一个进程内复用 Cookie。 */
   const sessions = new Map()
@@ -509,23 +512,21 @@ export default async function DoubaoPodPlugin(input = {}) {
     }))
   }
 
-  /** 起概览页服务；同一个进程只起一次（重复调用拿到同一个 promise）。 */
-  function ensureOverviewServer() {
-    if (overviewServer) return overviewServer
-    if (!overviewStarting) {
-      const port = Number(process.env.DOUBAO_OVERVIEW_PORT || 3477)
-      overviewStarting = startOverviewServer({ port, pageDir: OVERVIEW_PAGE_DIR, snapshot: overviewSnapshot, onRefresh: overviewRefresh })
-        .then((server) => {
-          overviewServer = server
-          log('info', `概览页在 ${server.url}`)
-          return server
-        })
-        .catch((error) => {
-          log('warn', `概览页服务起不来（端口 ${port}）：${error?.message || error}`)
-          return null
-        })
+  /** 把当前快照写成 page/data.js；失败只记日志，不影响对话。 */
+  async function writeOverview() {
+    try {
+      const snapshot = await overviewSnapshot()
+      const text = snapshotScript(snapshot)
+      mkdirSync(dirname(OVERVIEW_DATA_FILE), { recursive: true })
+      const tmp = `${OVERVIEW_DATA_FILE}.tmp`
+      writeFileSync(tmp, text, 'utf8')
+      renameSync(tmp, OVERVIEW_DATA_FILE)
+      log('info', '概览快照已更新')
+      return true
+    } catch (error) {
+      log('warn', `写概览快照失败：${error?.message || error}`)
+      return false
     }
-    return overviewStarting
   }
 
   function bindingOf(auth) {

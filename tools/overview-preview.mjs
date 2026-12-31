@@ -1,16 +1,15 @@
 /**
- * 本地预览概览页：不用进 magpie，直接起那个 127.0.0.1 服务，喂一份样例快照。
+ * 本地预览概览页：写一份样例 data.js，再用浏览器打开 page/index.html。
  *
- *   node tools/overview-preview.mjs           # 打开 http://127.0.0.1:3477/
- *   DOUBAO_OVERVIEW_PORT=3478 node tools/...  # 换端口
+ *   node tools/overview-preview.mjs
  *
- * 只是开发用，正式数据由插件自己在 magpie 里起同一个服务（见 index.mjs）。
+ * 只是开发用；正式数据由插件自己写（见 index.mjs 的 writeOverview）。
  */
-import { startOverviewServer } from '../lib/overview-server.mjs'
+import { writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { snapshotScript } from '../lib/overview.mjs'
 
-const pageDir = fileURLToPath(new URL('../page/', import.meta.url))
-const port = Number(process.env.DOUBAO_OVERVIEW_PORT || 3477)
+const target = fileURLToPath(new URL('../page/data.js', import.meta.url))
 
 const demo = {
   at: Date.now(),
@@ -21,11 +20,11 @@ const demo = {
   ],
   totals: { left: 5830, gift: 640, giftDays: 1 },
   requests: [
-    { at: Date.now() - 60_000, model: 'DeepSeek V4.1 Flash', chan: 'web', dur: 6200, ttft: 2900, res: 'ok', cost: null },
-    { at: Date.now() - 180_000, model: '豆包 2.2 Turbo', chan: 'web', dur: 12400, ttft: 4100, res: 'ok', cost: null },
-    { at: Date.now() - 240_000, model: 'GLM 5.4', chan: 'web', dur: 800, ttft: null, res: 'error', note: '429', cost: null },
-    { at: Date.now() - 300_000, model: 'Kimi K3.2 Flash', chan: 'web', dur: 9100, ttft: 3300, res: 'ok', cost: null },
-    { at: Date.now() - 420_000, model: 'DeepSeek V4.1 Flash', chan: 'cli', dur: 38500, ttft: 11200, res: 'ok', cost: null },
+    { at: Date.now() - 60_000, model: 'DeepSeek V4.1 Flash', chan: 'web', dur: 6200, ttft: 2900, res: 'ok' },
+    { at: Date.now() - 180_000, model: '豆包 2.2 Turbo', chan: 'web', dur: 12400, ttft: 4100, res: 'ok' },
+    { at: Date.now() - 240_000, model: 'GLM 5.4', chan: 'web', dur: 800, ttft: null, res: 'error', note: '429' },
+    { at: Date.now() - 300_000, model: 'Kimi K3.2 Flash', chan: 'web', dur: 9100, ttft: 3300, res: 'ok' },
+    { at: Date.now() - 420_000, model: 'DeepSeek V4.1 Flash', chan: 'cli', dur: 38500, ttft: 11200, res: 'ok' },
   ],
   hist: { edges: [0, 3, 6, 9, 12, 15, 18, 21], counts: [2, 1, 1, 0, 0, 0, 0, 1], overFrom: 12, median: 3.1, total: 5 },
   day: { requests: 5, ok: 4, error: 1 },
@@ -33,12 +32,6 @@ const demo = {
   models: { total: 21, web: 18, cli: 3, minRate: 0.01, maxRate: 1.44 },
 }
 
-const server = await startOverviewServer({
-  port,
-  pageDir,
-  snapshot: () => ({ ...demo, at: Date.now() }),
-})
-
-console.log(`概览页预览：${server.url}  (Ctrl+C 结束)`)
-// 服务本身 unref 了，这里靠一个计时器把进程留住
-setInterval(() => {}, 1000)
+writeFileSync(target, snapshotScript(demo), 'utf8')
+console.log(`已写 ${target}`)
+console.log('直接打开 page/index.html 就能看；预览完记得删掉它（正式快照由插件自己写）。')

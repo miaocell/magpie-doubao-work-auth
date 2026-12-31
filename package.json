@@ -43,11 +43,8 @@
         "zh": "豆包工作",
         "en": "Doubao Work"
       },
-      "file": "page/entry.html",
-      "icon": "page/icon.svg",
-      "service": {
-        "port": 3477
-      }
+      "file": "page/index.html",
+      "icon": "page/icon.svg"
     }
   }
 }
