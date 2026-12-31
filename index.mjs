@@ -25,6 +25,7 @@ import { cacheRoot } from './lib/paths.mjs'
 import { writeFileSync, renameSync, mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { ledger } from './lib/ledger.mjs'
+import { createActiveAccounts } from './lib/active-accounts.mjs'
 import { buildSnapshot, summarizeWindows, snapshotScript } from './lib/overview.mjs'
 import { loginMethodAllowed } from './lib/login-methods.mjs'
 import { createAcpSessionStore } from './lib/acp-session-store.mjs'
@@ -51,6 +52,8 @@ export const PROVIDER = 'doubao'
 // 只能落成同源的一个脚本：page/data.js。页面读 globalThis.DOUBAO_OVERVIEW；点「刷新」
 // 会把 pendingRefresh 写进插件选项，magpie 带着新选项再调一次本插件，我们重算并重写它。
 const OVERVIEW_DATA_FILE = fileURLToPath(new URL('./page/data.js', import.meta.url))
+// 一次「刷新」最多等这么久，超了就先拿现有数据写文件（页面那头在轮询这个文件）
+const REFRESH_CAP_MS = 12_000
 // 上一次 provider.models 算出来的清单（页面里「模型」那块的统计用）
 let lastModelCatalog = {}
 
@@ -478,6 +481,8 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
    * session/load 捞回来，所以 magpie 重启后旧对话还能接上（issue #29 的追问）。
    */
   const acpSessions = createAcpSessionStore(join(cacheRoot(), 'acp-sessions.json'))
+  // magpie 真的用过哪些账号（概览页只列这些，免得把保管库里的历史遗留也画出来）
+  const activeAccounts = createActiveAccounts(join(cacheRoot(), 'overview-active.json'))
 
   /**
    * 概览页要的一份快照。
@@ -489,7 +494,11 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
   async function overviewSnapshot() {
     const rows = []
     try {
-      for (const account of await listAccounts()) {
+      const all = await listAccounts()
+      // 只列 magpie 调过的账号；一次都还没调过（刚装好）就先全列，等 magpie 取过一次模型再收窄
+      const known = all.filter((account) => activeAccounts.has(account.uid))
+      const list = known.length ? known : all
+      for (const account of list) {
         const session = sessions.get(account.uid)
         const usage = session?.usageCache?.value
         const quota = usage ? summarizeWindows(usage.windows) : null
@@ -540,7 +549,11 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
   async function overviewRefresh() {
     let list = []
     try { list = await listAccounts() } catch { return }
-    await Promise.allSettled(list.slice(0, 4).map(async (account) => {
+    // 只刷 magpie 在用的账号（历史遗留的不去打扰上游），并且给整批一个上限：
+    // 卡住的账号不能把整次刷新拖成一分钟（页面那头在等这个文件变）。
+    const known = list.filter((account) => activeAccounts.has(account.uid))
+    const targets = (known.length ? known : list).slice(0, 4)
+    const jobs = targets.map(async (account) => {
       try {
         const record = await loadAccount(account.uid)
         if (record?.source === 'cli') return
@@ -548,12 +561,18 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
           type: 'api',
           key: JSON.stringify({ uid: account.uid, source: record?.source === 'feishu' ? 'feishu' : 'cookie', profile: record?.profile, bot: record?.bot }),
         })
+        session.usageCache = undefined
         const value = await computeUsage(session)
         session.usageCache = { at: Date.now(), value }
       } catch (error) {
         log('warn', `刷新额度失败（${account.uid}）：${error?.message || error}`)
       }
-    }))
+    })
+    const cap = new Promise((resolve) => {
+      const timer = setTimeout(resolve, REFRESH_CAP_MS)
+      timer.unref?.()
+    })
+    await Promise.race([Promise.allSettled(jobs), cap])
   }
 
   /** 把当前快照写成 page/data.js；失败只记日志，不影响对话。 */
@@ -1033,6 +1052,7 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
       async usage(getAuth) {
         const auth = await getAuth()
         const binding = bindingOf(auth)
+        activeAccounts.touch(binding.uid)
         // CLI 账号（第 4 种登录方式）只有 CLI 登录态、没有网页 Cookie：不能走
         // sessionFor，那会去读网页保管库而报 credential_missing，magpie 还会把
         // 账号标成 signed out（#49）。CLI 自身也没有额度查询命令，如实回空额度、
@@ -1062,6 +1082,7 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
       async checkin(getAuth) {
         const auth = await getAuth()
         const binding = bindingOf(auth)
+        activeAccounts.touch(binding.uid)
         // CLI 账号没有网页登录态：签到查询走 sessionFor 会报 credential_missing
         // 并被当成登录失效（#49）。明确告诉它不适用，也不碰网页 Session。
         if (binding.source === 'cli') {
@@ -1077,6 +1098,7 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
       async models(provider, { auth } = {}) {
         if (!auth) return provider.models
         const binding = bindingOf(auth)
+        activeAccounts.touch(binding.uid)
         // source === 'cli' 的账号只有 CLI 登录态，没有网页 Cookie：不能走 sessionFor
         // （那会去读网页凭据）。它只有该 cliUid 自己的 ACP 模型：ACP 没装/没登录
         // 就是 {}，不回退网页基线。

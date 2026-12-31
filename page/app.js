@@ -332,13 +332,43 @@ function readSnapshot() {
   return snapshot
 }
 
-/** 让插件重算一次并重写 data.js，然后重新加载这一页。 */
+/**
+ * 让插件重算一次（选项里留个 pendingRefresh，magpie 会带着新选项再调插件），
+ * 然后等它把 data.js 重写出来。
+ *
+ * 不用 location.reload()：整页闪一下再等脚本，观感上就是「点了没反应」。这里直接
+ * 重新加载那个同源脚本（沙箱里只有脚本能加载，fetch 是发不出去的），拿到新的
+ * globalThis.DOUBAO_OVERVIEW 就原地重画。
+ */
 async function requestRefresh() {
-  const opts = (await window.magpie?.options?.get?.()) ?? {}
+  if (!window.magpie?.options?.set) throw new Error('这一版 magpie 没有页面选项接口')
+  const before = globalThis.DOUBAO_OVERVIEW?.at ?? 0
+  const opts = (await window.magpie.options.get()) ?? {}
   await window.magpie.options.set({ ...opts, pendingRefresh: { at: Date.now() } })
-  // 插件那边要联网取额度，留足时间；页面这边先给个进度
-  $('stamp').textContent = '刷新中…'
-  setTimeout(() => { try { location.reload() } catch { /* 沙箱不让就保持原样 */ } }, 12_000)
+  return before
+}
+
+/** 加载一次 data.js（带 cache-busting），成功与否都收掉那个 script 标签。 */
+function reloadData() {
+  return new Promise((resolve) => {
+    const tag = document.createElement('script')
+    tag.src = `data.js?_=${Date.now()}`
+    tag.onload = () => { tag.remove(); resolve(true) }
+    tag.onerror = () => { tag.remove(); resolve(false) }
+    document.head.append(tag)
+  })
+}
+
+/** 轮询到快照时间戳变了为止；超时就返回 false，页面保持原样。 */
+async function waitForFresh(before, { timeoutMs = 30_000, gap = 1_200 } = {}) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, gap))
+    await reloadData()
+    const at = globalThis.DOUBAO_OVERVIEW?.at ?? 0
+    if (at > before) return true
+  }
+  return false
 }
 
 function demoSnapshot() {
@@ -401,10 +431,21 @@ function wire() {
     if (btn.classList.contains('busy')) return
     btn.classList.add('busy')
     document.body.classList.add('refreshing')
+    const stamp = $('stamp')
+    const previous = stamp.textContent
+    stamp.textContent = '刷新中…'
     try {
-      await requestRefresh()
+      const before = await requestRefresh()
+      const fresh = await waitForFresh(before)
+      if (fresh) {
+        render(globalThis.DOUBAO_OVERVIEW)
+      } else {
+        stamp.textContent = '还在取额度，稍后再点一次'
+        setTimeout(() => { stamp.textContent = previous }, 4000)
+      }
     } catch (error) {
-      $('stamp').textContent = `刷新失败：${String(error?.message || error).slice(0, 24)}`
+      stamp.textContent = `刷新失败：${String(error?.message || error).slice(0, 30)}`
+    } finally {
       document.body.classList.remove('refreshing')
       btn.classList.remove('busy')
     }
