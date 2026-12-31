@@ -1048,6 +1048,8 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
         if (session.usagePending) return session.usagePending
         const pending = computeUsage(session).then((value) => {
           session.usageCache = { at: Date.now(), value }
+          // 额度到了，把概览快照也刷新一下（页面里的账号行就是从这里来的）
+          scheduleOverviewWrite()
           return value
         }).finally(() => {
           if (session.usagePending === pending) session.usagePending = undefined
