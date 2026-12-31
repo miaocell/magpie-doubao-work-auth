@@ -37,7 +37,7 @@ import { normalizeQuota } from './lib/quota.mjs'
 import { ProviderError } from './lib/errors.mjs'
 import { icon } from './lib/icon.mjs'
 import { AcpClient, cliAvailable, permissionDecision } from './lib/acp.mjs'
-import { chatAcp, isAcpModel, acpModelId, acpSessionKey, DEFAULT_IDLE_MS, DEFAULT_HARD_MS } from './lib/acp-chat.mjs'
+import { chatAcp, isAcpModel, acpModelId, acpSessionKey, ACP_PREFIX, DEFAULT_IDLE_MS, DEFAULT_HARD_MS } from './lib/acp-chat.mjs'
 import { scanCliAccounts, importCliAccount, listVaultCliAccounts } from './lib/cli-vault.mjs'
 import { ensureProfile, envForProfile, profileRootFor } from './lib/acp-profile.mjs'
 import {
@@ -296,10 +296,17 @@ async function acpModels(cliUid = null, force = false) {
   }
 }
 
-/** ACP 模型转成 magpie 的 Model 形状（跟 magpieModels 保持一致的结构） */
-function acpMagpieModels(models) {
+/**
+ * ACP 模型转成 magpie 的 Model 形状（跟 magpieModels 保持一致的结构）。
+ *
+ * CLI 只给模型 id 和名字，没有倍率也没有上下文档位——那些在账号的网页菜单里。
+ * 所以这里拿网页那份清单来补：同一个模型（id 去掉 acp- 之后应该一模一样）有倍率
+ * 就抄过来，上下文取两者较大的。补不到就保持原来的 0，不编。
+ */
+function acpMagpieModels(models, catalog = null) {
   return Object.fromEntries(models.map((item) => {
     const id = acpModelId(item.modelId)
+    const known = catalog?.[id.slice(ACP_PREFIX.length)] ?? catalog?.[id] ?? null
     return [id, {
       id,
       providerID: PROVIDER,
@@ -331,6 +338,12 @@ function acpMagpieModels(models) {
         xhigh: { reasoningEffort: 'xhigh' },
         max: { reasoningEffort: 'max' },
       },
+      // 网页菜单里同一个模型报的倍率与上下文（有就抄，没有就算了）
+      ...(Number.isFinite(known?.rate) ? { rate: known.rate } : {}),
+      ...(Number.isFinite(known?.limit?.context) && known.limit.context > 256_000
+        ? { limit: { context: known.limit.context, output: 0 } }
+        : {}),
+      ...(known?.free === true ? { free: true } : {}),
     }]
   }))
 }
@@ -1026,7 +1039,7 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
         if (binding.source === 'cli') {
           const cliUid = resolveCliUid(binding)
           try {
-            return acpMagpieModels(await acpModels(cliUid))
+            return acpMagpieModels(await acpModels(cliUid), provider.models)
           } catch (error) {
             log('warn', `ACP 模型挂载失败：${error?.message}`)
             return {}
@@ -1046,7 +1059,7 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
         // 但那不该影响网页那条路的模型列表。
         try {
           const acpList = await acpModels(resolveCliUid(binding))
-          if (acpList.length) Object.assign(base, acpMagpieModels(acpList))
+          if (acpList.length) Object.assign(base, acpMagpieModels(acpList, base))
         } catch (error) {
           log('warn', `ACP 模型挂载失败：${error?.message}`)
         }
@@ -1059,6 +1072,7 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
 
 export const _internal = {
   PROVIDER,
+  acpMagpieModels,
   FALLBACK_BOT,
   listAccounts,
   loadAccount,
