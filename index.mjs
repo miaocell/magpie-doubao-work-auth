@@ -523,6 +523,8 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
     } catch { /* 没有 CLI 账号就是没有 */ }
 
     const models = Object.entries(lastModelCatalog ?? {}).map(([id, m]) => ({
+      id,
+      name: String(m?.name ?? id),
       rate: m?.rate,
       chan: id.startsWith(ACP_PREFIX) ? 'cli' : 'web',
     }))
