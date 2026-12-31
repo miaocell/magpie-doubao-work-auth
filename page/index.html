@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>豆包工作 · 概览</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+  <header class="head">
+    <div>
+      <h1>豆包工作</h1>
+      <p class="sub">3 个账号 · 21 个模型 · 网页与本机 CLI 两条通道</p>
+    </div>
+    <div class="head-r">
+      <span class="stamp" id="stamp" role="status" aria-live="polite">14:20 更新</span>
+      <button type="button" class="btn" id="refresh">
+        <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">
+          <path d="M8 2.5a5.5 5.5 0 1 1-5.2 3.7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          <path d="M2.2 2.3v3.4h3.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        刷新
+      </button>
+    </div>
+  </header>
+
+  <section class="totals dim-data" aria-label="总览">
+    <div class="cell lead">
+      <span class="k">合计剩余</span>
+      <span class="v">5,830</span>
+      <span class="s">另有赠送 640，明天到期</span>
+    </div>
+    <div class="cell">
+      <span class="k">今日消耗</span>
+      <span class="v">840</span>
+      <span class="s">148 次请求 · 平均 5.7</span>
+    </div>
+    <div class="cell">
+      <span class="k">首字延迟 p50</span>
+      <span class="v">3.1<span class="u">s</span></span>
+      <span class="s">p90 8.4s · 最长 21.7s</span>
+    </div>
+    <div class="cell">
+      <span class="k">今日签到</span>
+      <span class="v"><span class="tick" aria-hidden="true">✓</span>已签</span>
+      <span class="s">连续 7 天 · 09:12 代签</span>
+    </div>
+  </section>
+
+  <div class="cols">
+    <main class="main">
+
+      <section class="card accounts dim-data" aria-labelledby="h-acc">
+        <div class="card-head">
+          <h2 id="h-acc">账号</h2>
+          <span class="count">3</span>
+          <span class="hint">按可撑天数排</span>
+        </div>
+        <div id="account-rows" class="acc-rows"></div>
+        <p class="foot">「可撑」按今天的扣分速度推的，只作参考；赠送额度单独算，到期作废。曲线是最近 12 天每天的消耗。</p>
+      </section>
+
+      <section class="card requests dim-data" aria-labelledby="h-req">
+        <div class="card-head">
+          <h2 id="h-req">最近请求</h2>
+          <span class="count">10</span>
+          <span class="hint">按时间倒序</span>
+        </div>
+        <div class="table" role="table" aria-label="最近请求">
+          <div role="rowgroup">
+            <div class="tr th" role="row">
+              <span role="columnheader">时刻</span>
+              <span role="columnheader">模型</span>
+              <span role="columnheader">通道</span>
+              <span role="columnheader" class="r">扣分</span>
+              <span role="columnheader" class="r">耗时</span>
+              <span role="columnheader" class="r">首字</span>
+              <span role="columnheader" class="r">结果</span>
+            </div>
+          </div>
+          <div id="request-rows" role="rowgroup"></div>
+        </div>
+        <p class="foot">扣分按调用前后余额差值算，四舍五入到整数；只留本进程最近 100 条。</p>
+      </section>
+
+    </main>
+
+    <aside class="side dim-data">
+      <section class="card" aria-labelledby="h-today">
+        <div class="card-head"><h2 id="h-today">今日</h2></div>
+        <dl class="kv">
+          <div><dt>请求</dt><dd>148</dd></div>
+          <div><dt>成功</dt><dd>145</dd></div>
+          <div><dt>限流 429</dt><dd>3</dd></div>
+          <div><dt>失败</dt><dd>0</dd></div>
+        </dl>
+      </section>
+
+      <section class="card" aria-labelledby="h-run">
+        <div class="card-head"><h2 id="h-run">运行</h2></div>
+        <dl class="kv" id="run-kv"></dl>
+      </section>
+
+      <section class="card" aria-labelledby="h-lat">
+        <div class="card-head">
+          <h2 id="h-lat">首字分布</h2>
+          <span class="hint">每档 3 秒</span>
+        </div>
+        <div class="hist" id="hist" role="img" aria-label="今日首字延迟分布：高峰在 3 到 6 秒，超过 12 秒的 22 次"></div>
+        <div class="hist-x" aria-hidden="true" id="hist-x"></div>
+        <p class="foot" id="hist-foot">中位 3.1s · 超过 12s 的 22 次（15%）</p>
+      </section>
+
+      <section class="card" aria-labelledby="h-mod">
+        <div class="card-head"><h2 id="h-mod">模型</h2></div>
+        <dl class="kv" id="model-kv"></dl>
+      </section>
+    </aside>
+  </div>
+</div>
+
+<script src="_magpie/bridge.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
