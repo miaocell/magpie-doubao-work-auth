@@ -361,6 +361,22 @@ function stamp(at) {
   $('stamp').textContent = `${pad(date.getHours())}:${pad(date.getMinutes())} 更新`
 }
 
+/** 右栏「今日」与页头那句话：数字都来自快照的 day / models。 */
+function renderDay(snapshot) {
+  const day = snapshot?.day ?? {}
+  $('d-req').textContent = Number.isFinite(day.requests) ? fmt(day.requests) : '—'
+  $('d-ok').textContent = Number.isFinite(day.ok) ? fmt(day.ok) : '—'
+  $('d-err').textContent = Number.isFinite(day.error) ? fmt(day.error) : '—'
+  $('d-err').className = Number.isFinite(day.error) && day.error > 0 ? 'bad' : ''
+
+  const accounts = snapshot?.accounts ?? []
+  const models = snapshot?.models ?? {}
+  const parts = [`${accounts.length} 个账号`]
+  if (Number.isFinite(models.total)) parts.push(`${models.total} 个模型`)
+  parts.push('网页与本机 CLI 两条通道')
+  $('head-sub').textContent = parts.join(' · ')
+}
+
 function render(snapshot) {
   renderTotals(snapshot)
   renderDay(snapshot)
