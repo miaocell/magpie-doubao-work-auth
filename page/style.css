@@ -297,7 +297,7 @@ body {
 .card.expired::before { background: var(--line); }
 .card.cli::before { background: repeating-linear-gradient(90deg, var(--line) 0 6px, transparent 6px 12px); }
 
-.card-head { display: flex; align-items: center; gap: 11px; padding-right: 56px; margin-bottom: 14px; }
+.card-head { display: flex; align-items: center; gap: 11px; margin-bottom: 14px; }
 
 .avatar {
   flex: none;
@@ -337,11 +337,14 @@ body {
   text-overflow: ellipsis;
 }
 
-/* 渠道角标：网页 / 飞书 / CLI */
-.chan-chip {
+/* 渠道角标：网页 / 飞书 / CLI —— 固定在卡片右上角，不参与行内布局 */
+.chan-chip.corner {
   position: absolute;
   top: 13px;
   right: 14px;
+  z-index: 2;
+}
+.chan-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -383,6 +386,7 @@ body {
 
 /* 大数字 */
 .card-figure { display: flex; align-items: baseline; gap: 8px; margin-bottom: 3px; }
+.card-figure .badge { margin-left: auto; }
 .figure { font-size: 42px; font-weight: 300; line-height: 1; letter-spacing: -.035em; font-variant-numeric: tabular-nums; }
 .figure.dash { color: var(--faint); font-weight: 200; }
 .card.tight .figure { color: var(--red); }
@@ -628,3 +632,23 @@ body {
 }
 .dead-note .dead-label { color: var(--red); font-weight: 500; }
 .dead-note .dead-list { color: var(--faint); overflow-wrap: anywhere; }
+
+/* 读不到倍率的一组：单独一条，不混进倍率块里 */
+.rate-unknown {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 11px;
+  background: var(--tint);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.rate-unknown-label { color: var(--amber); font-weight: 500; }
+.rate-unknown-list { color: var(--faint); font-size: 12px; overflow-wrap: anywhere; line-height: 1.5; }
+
+/* 紧凑行：最后一列只放一样东西，别让按钮和徽章叠在一起 */
+.crow { grid-template-columns: 26px minmax(130px, 1.25fr) 120px minmax(80px, 1fr) 76px 62px; }
+.crow .mini-btn, .crow .badge { justify-self: end; }

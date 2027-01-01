@@ -269,7 +269,9 @@ function accountCard(account, index) {
   const card = el('article', `card${state === 'tight' ? ' tight' : state === 'expired' ? ' expired' : ''}${isCli ? ' cli' : ''}`)
   card.style.animationDelay = `${Math.min(index, 8) * 40}ms`
 
-  card.append(chanChip(account.channel))
+  const chan = chanChip(account.channel)
+  chan.classList.add('corner')
+  card.append(chan)
 
   const head = el('div', 'card-head')
   const avatar = el('span', 'avatar', avatarLabel(account))
@@ -292,6 +294,8 @@ function accountCard(account, index) {
   const badge = el('span', `badge${state === 'tight' || state === 'expired' ? ' tight' : state === 'ok' ? '' : ' quiet'}`, STATE_LABEL[state])
   figure.append(badge)
   card.append(figure)
+  // 大数字右侧给右上角渠道胶囊让出一条缝，两者不再叠在一起
+  figure.style.paddingRight = '56px'
 
   const foot = el('p', 'card-foot')
   if (isCli) foot.textContent = '本机 CLI 账号 · 不占积分额度'
@@ -353,8 +357,10 @@ function compactRow(account, index) {
       ? `还能撑 ${account.daysLeft} 天`
       : giftDue !== null ? `赠送 ${giftDue} 天后到期` : '—')
 
+  // 最后一列只放一样东西：能签就放按钮，否则放状态徽章 —— 不再两个挤一格
   let tail
-  if (account.checkin && !account.checkin.done && !isCli) {
+  const canSign = !isCli && account.checkin && !account.checkin.done && state !== 'expired'
+  if (canSign) {
     const btn = el('button', 'mini-btn', Number.isFinite(account.checkin.points) ? `签到 +${account.checkin.points}` : '签到')
     btn.type = 'button'
     btn.addEventListener('click', () => doCheckin(account.uid, btn))
@@ -479,14 +485,29 @@ function renderRates(snapshot) {
     return
   }
   $('model-count').textContent = String(rates.length)
+  const missing = rates.filter((x) => !Number.isFinite(x.rate)).length
+  $('kpi-models-sub').textContent = missing
+    ? `倍率 ${Math.min(...rates.filter((x) => Number.isFinite(x.rate)).map((x) => x.rate))}x 起 · ${missing} 个未读到`
+    : $('kpi-models-sub').textContent
   const sorted = rates.slice().sort((a, b) => (a.rate ?? 99) - (b.rate ?? 99))
-  sorted.forEach((item, i) => {
+  const known = sorted.filter((x) => Number.isFinite(x.rate))
+  const unknown = sorted.filter((x) => !Number.isFinite(x.rate))
+
+  known.forEach((item, i) => {
     const chip = el('span', `rate${item.chan === 'cli' ? ' cli' : ''}${item.rate === 0 ? ' free' : ''}`)
     chip.style.animationDelay = `${Math.min(i, 20) * 18}ms`
     chip.append(el('span', 'n', item.name))
-    chip.append(el('span', 'r', Number.isFinite(item.rate) ? (item.rate === 0 ? '免费' : `${item.rate}x`) : '—'))
+    chip.append(el('span', 'r', item.rate === 0 ? '免费' : `${item.rate}x`))
     host.append(chip)
   })
+
+  if (unknown.length) {
+    // 只有 CLI 登录态时，CLI 不给倍率、网页菜单里也没同名项 —— 单独收一组说清楚
+    const note = el('div', 'rate-unknown')
+    note.append(el('span', 'rate-unknown-label', `${unknown.length} 个模型暂时读不到倍率`))
+    note.append(el('span', 'rate-unknown-list', unknown.map((x) => x.name).join('、')))
+    host.append(note)
+  }
 }
 
 // ---------------------------------------------------------------- 快照
