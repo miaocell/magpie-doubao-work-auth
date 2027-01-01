@@ -22,7 +22,7 @@ import { importDesktop } from './lib/desktop.mjs'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { cacheRoot } from './lib/paths.mjs'
-import { writeFileSync, renameSync, mkdirSync } from 'node:fs'
+import { writeFileSync, readFileSync, renameSync, mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { ledger } from './lib/ledger.mjs'
 import { createActiveAccounts } from './lib/active-accounts.mjs'
@@ -471,13 +471,31 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
     try { input?.client?.app?.log?.({ body: { service: 'doubao-work', level, message } }) } catch { /* 忽略 */ }
   }
 
-  // 页面上的「刷新」会在插件选项里留一个 pendingRefresh；magpie 带着新选项再调一次
-  // 本插件，这里认到它就真的去取一次额度，最后把快照重写一遍（页面随后自己 reload）。
-  const refreshAsked = Number(options?.pendingRefresh?.at) > 0
-  // forceModels：页面点刷新时带上，跳过模型清单的 10 分钟缓存，重新去上游读一次倍率
+  // 页面上的「刷新」「签到」会在插件选项里留一个请求标记；magpie 带着新选项再调一次
+  // 本插件，这里认到它就去做，最后把快照重写一遍（页面那边自己轮询 data.js）。
+  // 用落盘的时间戳去重：选项是持久的，不然每次插件重新加载都会把同一次请求再跑一遍。
+  const stateFile = join(cacheRoot(), 'overview-state.json')
+  let ovState = {}
+  try { ovState = JSON.parse(readFileSync(stateFile, 'utf8')) || {} } catch { ovState = {} }
+  const refreshAt = Number(options?.pendingRefresh?.at) || 0
+  const refreshAsked = refreshAt > (Number(ovState.lastRefreshAt) || 0)
+  // forceModels：页面点刷新时带上，跳过模型清单的 10 分钟缓存，重新去上游读一次
   const forceModels = refreshAsked && options?.pendingRefresh?.forceModels === true
+  const checkinAt = Number(options?.pendingCheckin?.at) || 0
+  const checkinUid = String(options?.pendingCheckin?.uid ?? '')
+  const checkinAsked = checkinAt > (Number(ovState.lastCheckinAt) || 0) && checkinUid
+
   Promise.resolve()
     .then(() => (refreshAsked ? overviewRefresh({ forceModels }) : undefined))
+    .then(() => (checkinAsked ? runCheckinFor(checkinUid) : undefined))
+    .then(() => {
+      const next = { ...ovState }
+      if (refreshAsked) next.lastRefreshAt = refreshAt
+      if (checkinAsked) next.lastCheckinAt = checkinAt
+      if (refreshAsked || checkinAsked) {
+        try { writeFileSync(stateFile, JSON.stringify(next), 'utf8') } catch { /* 记不下就下次再来 */ }
+      }
+    })
     .then(() => writeOverview())
     .catch((error) => log('warn', `概览快照没写成：${error?.message || error}`))
 
@@ -529,12 +547,17 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
     try {
       for (const cli of await listVaultCliAccounts()) {
         const uid = cli.uid || cli.cliUid
-        // CLI 登录的是同一个豆包账号时（uid 一样），并到那张卡上：
-        // 额度还是网页那份，但标一个「本机 CLI」——不然同一个号会出现两张卡，
-        // 一张有积分、一张写「不占积分」，看着像两个账号。
+        // CLI 登录的是同一个豆包账号时（uid 一样），网页那张卡上标一个 alsoCli；
+        // CLI 这一条照样发出去（sameAccount 标记），要不要并成一张卡由页面上的
+        // 「同一个号只显示一张卡」开关决定 —— 关掉就两张分开显示。
         const same = uid ? rows.find((row) => row.uid === uid) : null
-        if (same) { same.alsoCli = true; continue }
-        rows.push({ uid: uid || 'cli', name: `本机 CLI${uid ? ` ${String(uid).slice(0, 6)}` : ''}`, channel: 'cli' })
+        if (same) same.alsoCli = true
+        rows.push({
+          uid: uid || 'cli',
+          name: `本机 CLI${uid ? ` ${String(uid).slice(0, 6)}` : ''}`,
+          channel: 'cli',
+          ...(same ? { sameAccount: true } : {}),
+        })
       }
     } catch { /* 没有 CLI 账号就是没有 */ }
 
@@ -571,6 +594,7 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
     // 卡住的账号不能把整次刷新拖成一分钟（页面那头在等这个文件变）。
     const known = list.filter((account) => activeAccounts.has(account.uid))
     const targets = (known.length ? known : list).slice(0, 4)
+    let modelsForced = false
     const jobs = targets.map(async (account) => {
       try {
         const record = await loadAccount(account.uid)
@@ -580,12 +604,15 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
           key: JSON.stringify({ uid: account.uid, source: record?.source === 'feishu' ? 'feishu' : 'cookie', profile: record?.profile, bot: record?.bot }),
         })
         session.usageCache = undefined
-        const value = await computeUsage(session)
+        // 倍率会变：点刷新时把模型菜单也强制重拉一次（平时走 10 分钟缓存）。
+        // 只拉第一个账号那一份：菜单是账号级的同一套，拉四个只是多花时间。
+        const doModels = forceModels && !modelsForced
+        if (doModels) modelsForced = true
+        const [value] = await Promise.all([
+          computeUsage(session),
+          doModels ? session.models(undefined, true).catch(() => undefined) : Promise.resolve(),
+        ])
         session.usageCache = { at: Date.now(), value }
-        // 倍率会变：点刷新时把模型菜单也强制重拉一次（平时走 10 分钟缓存）
-        if (forceModels) {
-          try { await session.models(undefined, true) } catch { /* 拉不到就沿用旧的 */ }
-        }
       } catch (error) {
         log('warn', `刷新额度失败（${account.uid}）：${error?.message || error}`)
       }
@@ -595,6 +622,34 @@ export default async function DoubaoPodPlugin(input = {}, options = {}) {
       timer.unref?.()
     })
     await Promise.race([Promise.allSettled(jobs), cap])
+  }
+
+  /**
+   * 页面上点「签到」时替这个账号签一次（走和 magpie 要求签到时同一条路）。
+   */
+  async function runCheckinFor(uid) {
+    try {
+      const record = await loadAccount(uid)
+      if (!record) return
+      if (record.source === 'cli') return
+      const auth = {
+        type: 'api',
+        key: JSON.stringify({
+          uid,
+          source: record?.source === 'feishu' ? 'feishu' : 'cookie',
+          profile: record?.profile,
+          bot: record?.bot,
+        }),
+      }
+      const session = sessionFor(auth)
+      session.usageCache = undefined
+      const result = await runCheckin(session)
+      log('info', `概览页签到（${uid}）：${result?.outcome || 'done'}${result?.message ? ` · ${result.message}` : ''}`)
+      const value = await computeUsage(session)
+      session.usageCache = { at: Date.now(), value }
+    } catch (error) {
+      log('warn', `概览页签到失败（${uid}）：${error?.message || error}`)
+    }
   }
 
   /** 把当前快照写成 page/data.js；失败只记日志，不影响对话。 */
