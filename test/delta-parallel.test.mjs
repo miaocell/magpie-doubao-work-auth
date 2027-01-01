@@ -69,3 +69,67 @@ test('普通单条新消息的复用 delta 不重发早期历史', () => {
   assert.match(prepared.delta, /最后一个问题/)
   assert.doesNotMatch(prepared.delta, /回答 1/)
 })
+
+test('delta 里的工具目录覆盖全部工具，但只带名称/首行描述/参数名，不带完整 schema', () => {
+  const many = Array.from({ length: 45 }, (_, i) => ({
+    type: 'function',
+    function: {
+      name: `tool_${i}`,
+      description: `工具 ${i} 的第一行描述\n第二行很长的说明`.repeat(3),
+      parameters: { type: 'object', properties: { [`arg_${i}`]: { type: 'string' }, other: { type: 'number' } } },
+    },
+  }))
+  const prepared = prepareRequest({
+    model: 'x',
+    tools: many,
+    messages: [
+      { role: 'user', content: '开始' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'c0', type: 'function', function: { name: 'tool_0', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'c0', content: 'OK' },
+    ],
+  })
+  assert.ok(prepared.delta.includes('"name":"tool_44"'), '不能因为工具多就裁掉后面的工具')
+  assert.ok(prepared.delta.includes('"description":"工具 44 的第一行描述"'), '描述只留首行并截短')
+  assert.ok(prepared.delta.includes('"parameters":["arg_44","other"]'), '只带参数名提醒')
+  assert.ok(!prepared.delta.includes('第二行很长的说明'), '不带完整描述')
+  assert.ok(prepared.delta.length < prepared.prompt.length, 'delta 应明显小于首轮完整 prompt')
+})
+
+test('多轮对话中只发送最后一条 assistant 之后的新消息，不重复更早的工具结果', () => {
+  const prepared = prepareRequest({
+    model: 'x',
+    tools,
+    messages: [
+      { role: 'user', content: '开始' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'Bash', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'c1', content: 'OLD_TOOL_RESULT' },
+      { role: 'assistant', content: '第一轮完成' },
+      { role: 'user', content: '继续' },
+    ],
+  })
+  assert.ok(!prepared.delta.includes('OLD_TOOL_RESULT'), '更早的工具结果已在服务端历史里')
+  assert.ok(prepared.delta.includes('继续'))
+})
+
+test('本轮新消息超长时保留多条并行工具结果（每条截断），而不是退回只发最后一条', () => {
+  const big = 'x'.repeat(120_000)
+  const prepared = prepareRequest({
+    model: 'x',
+    tools,
+    messages: [
+      { role: 'user', content: '开始' },
+      { role: 'assistant', content: null, tool_calls: [
+        { id: 'c1', type: 'function', function: { name: 'Bash', arguments: '{}' } },
+        { id: 'c2', type: 'function', function: { name: 'Read', arguments: '{}' } },
+        { id: 'c3', type: 'function', function: { name: 'Read', arguments: '{}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'c1', content: `ONE_${big}` },
+      { role: 'tool', tool_call_id: 'c2', content: `TWO_${big}` },
+      { role: 'tool', tool_call_id: 'c3', content: `THREE_${big}` },
+    ],
+  })
+  assert.ok(prepared.delta.length <= 240_000, `delta 应被压缩到 24 万字符内，实际 ${prepared.delta.length}`)
+  for (const marker of ['ONE_', 'TWO_', 'THREE_']) {
+    assert.ok(prepared.delta.includes(marker), `压缩后仍应保留 ${marker}`)
+  }
+})
