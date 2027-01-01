@@ -266,3 +266,15 @@ test('未声明工具且回复是普通正文时仍逐块流式输出', async ()
   assert.ok(text.includes('你好，') && text.includes('这是普通回复。'), '两段正文都要发出')
   assert.ok(!text.includes('"type":"function_call"'), '不该误判成工具调用')
 })
+
+test('工具名带 functions. 前缀时剥离后仍能匹配声明的工具', async () => {
+  const { decodeReply } = await import('../lib/protocol.mjs')
+  const prepared = {
+    tools: [{ type: 'function', function: { name: 'exec_command', parameters: { type: 'object', properties: {} } } }],
+    prompt: 'p', structured: false, toolChoice: 'auto', parallel: true,
+  }
+  const envelope = '{"content":"列目录","tool_calls":[{"name":"functions.exec_command","arguments":{"cmd":"rg --files"}}]}'
+  const decoded = decodeReply(envelope, prepared)
+  assert.equal(decoded.tool_calls.length, 1)
+  assert.equal(decoded.tool_calls[0].function.name, 'exec_command')
+})
