@@ -206,3 +206,95 @@ test('流式：思考内容走 reasoning_summary_text 事件，正文 output_ind
   assert.ok(m, '应有正文增量事件')
   assert.equal(JSON.parse(m[1]).output_index, 1)
 })
+
+test('未声明工具时收到工具信封 JSON 也解析成 function_call，不把 JSON 当正文', async () => {
+  const { decodeReply } = await import('../lib/protocol.mjs')
+  const prepared = { prompt: 'p', structured: false, toolChoice: 'auto', parallel: true }
+  const envelope = '{"content":"我先看一下目录结构。","tool_calls":[{"name":"exec_command","arguments":{"cmd":"ls"}}]}'
+
+  // decodeReply 本身要能识别
+  const decoded = decodeReply(envelope, prepared)
+  assert.equal(decoded.content, '我先看一下目录结构。')
+  assert.equal(decoded.tool_calls.length, 1)
+  assert.equal(decoded.tool_calls[0].function.name, 'exec_command')
+
+  // responses 流式路径要嗅探首字符并缓冲，最后发出 function_call 而不是原始 JSON
+  async function* deltas() { yield { content: envelope } }
+  const stream = responsesEventStream(
+    { created: 1, model: 'm' },
+    deltas(),
+    () => ({ input_tokens: 0, output_tokens: 0, total_tokens: 0 }),
+    prepared,
+    decodeReply,
+  )
+  const reader = stream.getReader()
+  const dec = new TextDecoder()
+  let text = ''
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    text += dec.decode(value, { stream: true })
+  }
+  assert.ok(text.includes('"type":"function_call"'), '应产出 function_call')
+  assert.ok(text.includes('exec_command'), '工具名要出现')
+  assert.ok(!text.includes('response.output_text.delta'), '不该把 JSON 当正文流式发出')
+})
+
+test('未声明工具且回复是普通正文时仍逐块流式输出', async () => {
+  const { decodeReply } = await import('../lib/protocol.mjs')
+  const prepared = { prompt: 'p', structured: false, toolChoice: 'auto', parallel: true }
+  async function* deltas() {
+    yield { content: '你好，' }
+    yield { content: '这是普通回复。' }
+  }
+  const stream = responsesEventStream(
+    { created: 1, model: 'm' },
+    deltas(),
+    () => ({ input_tokens: 0, output_tokens: 1, total_tokens: 1 }),
+    prepared,
+    decodeReply,
+  )
+  const reader = stream.getReader()
+  const dec = new TextDecoder()
+  let text = ''
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    text += dec.decode(value, { stream: true })
+  }
+  assert.ok(text.includes('response.output_text.delta'), '普通正文仍要有流式增量')
+  assert.ok(text.includes('你好，') && text.includes('这是普通回复。'), '两段正文都要发出')
+  assert.ok(!text.includes('"type":"function_call"'), '不该误判成工具调用')
+})
+
+test('工具名带 functions. 前缀时剥离后仍能匹配声明的工具', async () => {
+  const { decodeReply } = await import('../lib/protocol.mjs')
+  const prepared = {
+    tools: [{ type: 'function', function: { name: 'exec_command', parameters: { type: 'object', properties: {} } } }],
+    prompt: 'p', structured: false, toolChoice: 'auto', parallel: true,
+  }
+  const envelope = '{"content":"列目录","tool_calls":[{"name":"functions.exec_command","arguments":{"cmd":"rg --files"}}]}'
+  const decoded = decodeReply(envelope, prepared)
+  assert.equal(decoded.tool_calls.length, 1)
+  assert.equal(decoded.tool_calls[0].function.name, 'exec_command')
+})
+
+test('Responses 事件顺序：item.added 早于正文 delta，正文与 function_call 的 output_index 不冲突', async () => {
+  const { decodeReply } = await import('../lib/protocol.mjs')
+  const prepared = {
+    tools: [{ type: 'function', function: { name: 'exec_command', parameters: { type: 'object', properties: {} } } }],
+    prompt: 'p', structured: false, toolChoice: 'auto', parallel: true,
+  }
+  async function* deltas() { yield { content: '{"content":"我先看一下。","tool_calls":[{"name":"exec_command","arguments":{"cmd":"ls"}}]}' } }
+  const stream = responsesEventStream({ created: 1, model: 'm' }, deltas(), () => ({}), prepared, decodeReply)
+  const text = await new Response(stream).text()
+  const events = text.split('\n\n').filter((l) => l.startsWith('event:')).map((block) => {
+    const lines = block.split('\n')
+    return { type: lines[0].slice(7), data: JSON.parse(lines[1].slice(6)) }
+  })
+  const added = events.filter((e) => e.type === 'response.output_item.added').map((e) => e.data.output_index)
+  const done = events.filter((e) => e.type === 'response.output_item.done').map((e) => e.data.output_index)
+  assert.deepEqual(added, done, '每个 output_index 都应先 added 再 done，且一一对应')
+  assert.equal(new Set(added).size, added.length, 'output_index 不应重复')
+  assert.ok(events.findIndex((e) => e.type === 'response.output_item.added') < events.findIndex((e) => e.type === 'response.output_text.done'))
+})

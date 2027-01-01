@@ -50,30 +50,25 @@ test('超过安全线才压缩，且压到上限内并保留最后一条用户�
   assert.ok(p.prompt.includes('"role":"user"'))
 })
 
-test('超长工具描述能被压缩救回来，并标记 promptTruncated', () => {
-  // 正常情况压缩总能把内容截短，所以不会报 prompt_too_long。
-  // 这里验证「救回来了」并且「标记出来了」，用户/上层能感知内容被裁。
+test('超长工具描述在组装阶段就压进预算，无需触发历史截断', () => {
   const hugeTool = {
     type: 'function',
     function: { name: 'x', description: 'y'.repeat(300_000), parameters: { type: 'object', properties: {} } },
   }
   const p = prepareRequest({ model: 'm', messages: [{ role: 'user', content: 'hi' }], tools: [hugeTool] })
-  assert.equal(p.promptTruncated, true, '压缩过就要标记出来')
+  assert.equal(p.promptTruncated, false, '工具描述先被压短，历史与消息无需再裁')
   assert.ok(p.prompt.length <= MAX_CHARS)
 })
 
-test('prompt_too_long 的提示里带字符数和上限', () => {
+test('超大工具描述先被压进预算，不再触发整条提示词超限', () => {
   const hugeTool = {
     type: 'function',
     function: { name: 'x', description: 'y'.repeat(300_000), parameters: { type: 'object', properties: {} } },
   }
-  try {
-    const p = prepareRequest({ model: 'm', messages: [{ role: 'user', content: 'hi' }], tools: [hugeTool] })
-    // 如果压缩成功，至少要标记出来
-    assert.equal(p.promptTruncated, true)
-  } catch (e) {
-    assert.match(e.message, /个字符/)
-  }
+  // 超大工具描述先被压进预算，不该再让整条提示词超长
+  const p = prepareRequest({ model: 'm', messages: [{ role: 'user', content: 'hi' }], tools: [hugeTool] })
+  assert.ok(p.prompt.length <= MAX_CHARS)
+  assert.ok(p.prompt.includes('"name":"x"'))
 })
 
 test('大 payload + 大工具定义：压缩后工具名仍在，原始 tools 不变', () => {
@@ -92,9 +87,10 @@ test('大 payload + 大工具定义：压缩后工具名仍在，原始 tools �
     tool_choice: 'auto',
   })
   assert.ok(p.prompt.length <= MAX_CHARS)
-  assert.equal(p.promptTruncated, true)
   assert.equal(p.tools.length, 60) // 原始定义不动，回复解析照常校验
   assert.ok(p.prompt.includes('tool_0'))
+  // 工具描述被压进预算后，这段原本会触发历史截断的输入已经无需截断
+  assert.ok(!p.prompt.includes('工具描述'.repeat(300)), '超大工具描述应被压短')
 })
 
 test('超长历史只保留最近若干条', () => {
