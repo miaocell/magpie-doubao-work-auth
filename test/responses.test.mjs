@@ -278,3 +278,23 @@ test('工具名带 functions. 前缀时剥离后仍能匹配声明的工具', as
   assert.equal(decoded.tool_calls.length, 1)
   assert.equal(decoded.tool_calls[0].function.name, 'exec_command')
 })
+
+test('Responses 事件顺序：item.added 早于正文 delta，正文与 function_call 的 output_index 不冲突', async () => {
+  const { decodeReply } = await import('../lib/protocol.mjs')
+  const prepared = {
+    tools: [{ type: 'function', function: { name: 'exec_command', parameters: { type: 'object', properties: {} } } }],
+    prompt: 'p', structured: false, toolChoice: 'auto', parallel: true,
+  }
+  async function* deltas() { yield { content: '{"content":"我先看一下。","tool_calls":[{"name":"exec_command","arguments":{"cmd":"ls"}}]}' } }
+  const stream = responsesEventStream({ created: 1, model: 'm' }, deltas(), () => ({}), prepared, decodeReply)
+  const text = await new Response(stream).text()
+  const events = text.split('\n\n').filter((l) => l.startsWith('event:')).map((block) => {
+    const lines = block.split('\n')
+    return { type: lines[0].slice(7), data: JSON.parse(lines[1].slice(6)) }
+  })
+  const added = events.filter((e) => e.type === 'response.output_item.added').map((e) => e.data.output_index)
+  const done = events.filter((e) => e.type === 'response.output_item.done').map((e) => e.data.output_index)
+  assert.deepEqual(added, done, '每个 output_index 都应先 added 再 done，且一一对应')
+  assert.equal(new Set(added).size, added.length, 'output_index 不应重复')
+  assert.ok(events.findIndex((e) => e.type === 'response.output_item.added') < events.findIndex((e) => e.type === 'response.output_text.done'))
+})

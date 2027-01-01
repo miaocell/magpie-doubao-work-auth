@@ -473,3 +473,29 @@ test('cacheDetail 用压缩后的同一口径算命中：复用轮次不该恒�
   const usage = buildUsage(prepared, 'ok', { system_prompt: 10000, messages: 130000, skills: 0, tools: 3154 }, prepared.delta.length)
   assert.ok(usage.prompt_tokens_details?.cached_tokens > 0, `应算出缓存命中：${JSON.stringify(usage.prompt_tokens_details)}`)
 })
+
+test('复用会话的 delta 也带上工具名，避免模型沿用带前缀或拼错的工具名', () => {
+  const tools = [
+    { type: 'function', function: { name: 'exec_command', description: '运行命令', parameters: { type: 'object', properties: { cmd: { type: 'string' } }, required: ['cmd'] } } },
+    { type: 'function', function: { name: 'collaboration.spawn', description: 'x'.repeat(5000), parameters: { type: 'object', properties: { a: { type: 'string' } } } } },
+  ]
+  const prepared = prepareRequest({
+    model: 'm',
+    messages: [{ role: 'user', content: '列目录' }],
+    tools,
+    tool_choice: 'auto',
+  })
+  assert.ok(prepared.delta.includes('exec_command'), 'delta 里要有核心工具')
+  assert.ok(prepared.delta.includes('collaboration.spawn'), '所有工具名都要留在 delta 里')
+  assert.ok(prepared.delta.length < 4000, `delta 工具区应受预算约束，实际 ${prepared.delta.length}`)
+})
+
+test('声明的工具名带 functions. 前缀时也能匹配归一化后的调用', async () => {
+  const { decodeReply } = await import('../lib/protocol.mjs')
+  const prepared = {
+    tools: [{ type: 'function', function: { name: 'functions.exec_command' } }],
+    toolChoice: 'auto', parallel: true, structured: false,
+  }
+  const msg = decodeReply('{"content":"ok","tool_calls":[{"name":"exec_command","arguments":{"cmd":"ls"}}]}', prepared)
+  assert.equal(msg.tool_calls[0].function.name, 'exec_command')
+})
